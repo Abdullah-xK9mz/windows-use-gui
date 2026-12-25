@@ -39,6 +39,15 @@ STRONG_MODEL = "gemini-3.5-flash"    # أقوى، وممكن مايكونش مت
 # بيرجع لطريقة create_llm العادية زي الأول (شوف _attempt).
 RUN_MODE = "normal"
 RUN_MODEL = MODEL
+
+# تعليمات بتتحط في سيستم برومبت الوكيل: يفضّل الأوامر على الدوس على الشاشة.
+# الأوامر أسرع وأدق، خصوصًا في تثبيت البرامج، والدوس بيفضل لما مفيش أمر.
+CLI_FIRST_INSTRUCTIONS = [
+    "Prefer a command over clicking: if a command can do the step, run it instead of using the GUI.",
+    "Use winget for installing, updating and uninstalling software; if you do not know the package id, run `winget search <name>` first and use the exact id.",
+    "Use PowerShell for file, process and system steps that a command handles faster than the GUI.",
+    "Click through the interface only when no command does the job, or when the command fails.",
+]
 NO_THINKING = (None, None)
 THINKING = (None, -1)
 
@@ -659,7 +668,7 @@ def _run_once(task: str, mode: str, model: str, key: str, thinking=NO_THINKING):
         if key:
             _set_env_key(key)
         llm = _make_llm(model, key, thinking)
-        agent = Agent(
+        agent_kwargs = dict(
             mode=mode,
             llm=llm,
             browser=Browser.EDGE,
@@ -668,6 +677,12 @@ def _run_once(task: str, mode: str, model: str, key: str, thinking=NO_THINKING):
             log_to_file=False,
             max_steps=200,
         )
+        try:
+            agent = Agent(instructions=CLI_FIRST_INSTRUCTIONS, **agent_kwargs)
+        except TypeError as exc:
+            # نسخة قديمة من الأداة مش بتاخد instructions: بنكمل من غيرها.
+            log("this build does not take instructions (%s), running without them" % exc)
+            agent = Agent(**agent_kwargs)
         result = agent.invoke(task)
         result_error = str(getattr(result, "error", None) or "").strip()
         content = str(getattr(result, "content", None) or "").strip()
