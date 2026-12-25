@@ -31,13 +31,16 @@ MAX_TASK_CHARS = 3000
 MODEL = "gemini-3.5-flash-lite"      # الموديل المضمون على مفتاحه
 STRONG_MODEL = "gemini-3.5-flash"    # أقوى، وممكن مايكونش متاح على مفتاحه
 
-# أسرع / متوسط / أدق: كل واحد ليه مود وكيل
-LEVELS = {
-    "fast": ("flash", MODEL),
-    "medium": ("normal", MODEL),
-    "accurate": ("normal", STRONG_MODEL),
-}
-DEFAULT_LEVEL = "medium"
+# إعداد واحد ثابت لكل مهمة، مفيش اختيار للمستخدم:
+#   مود الوكيل العادي، الموديل الأخف، وتفكير ديناميكي.
+# إعداد التفكير (thinking_level, thinking_budget): budget = -1 يعني ديناميكي،
+# يعني الموديل بيقرر لوحده قد إيه يفكر حسب صعوبة الطلب، فالطلب السهل بيخلص
+# بسرعة والصعب بياخد وقته. ولو الموديل على مفتاحه مش بيعرف الإعداد ده، الشغل
+# بيرجع لطريقة create_llm العادية زي الأول (شوف _attempt).
+RUN_MODE = "normal"
+RUN_MODEL = MODEL
+NO_THINKING = (None, None)
+THINKING = (None, -1)
 
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "index.html"
@@ -269,6 +272,10 @@ def _patch_desktop_typing() -> bool:
 
 
 _lock = threading.Lock()
+
+# موديلات رفضت إعداد التفكير من الـ API: بنفتكرها عشان ما نبعتهوش تاني
+# في كل مهمة، بدل ما كل مهمة تدفع محاولة فاشلة الأول.
+_thinking_rejected = set()
 _state = {
     "status": "idle",          # idle | running | done | error
     "task": "",
@@ -282,9 +289,8 @@ _state = {
     "key_count": 0,
     "key_hints": [],
     "key_notice": "",
-    "level": DEFAULT_LEVEL,
-    "mode": LEVELS[DEFAULT_LEVEL][0],
-    "model": LEVELS[DEFAULT_LEVEL][1],
+    "mode": RUN_MODE,
+    "model": RUN_MODEL,
 }
 
 
@@ -450,7 +456,38 @@ def _apply_key() -> None:
         os.environ.pop("GEMINI_API_KEY", None)
 
 
-def _make_llm(model: str = MODEL, key: str = ""):
+def _google_client(model: str, key: str, thinking):
+    """بتبني ChatGoogle بإعداد تفكير معين، أو None لو مش مدعوم في النسخة دي.
+
+    create_llm مش بتمرر إعداد التفكير، فبنبني العميل بنفسنا. ولو النسخة
+    المتثبتة عند المستخدم مش بتقبل المعاملات دي، بنرجع None وبعدها بنكمل
+    بـ create_llm زي الأول بالظبط.
+    """
+    level, budget = thinking
+    try:
+        from windows_use.providers.google import ChatGoogle
+    except Exception as exc:
+        log("ChatGoogle import failed (%s: %s), using create_llm" % (type(exc).__name__, exc))
+        return None
+    kwargs = {"model": model, "api_key": key}
+    if level:
+        kwargs["thinking_level"] = level
+    if budget is not None:
+        kwargs["thinking_budget"] = budget
+    try:
+        client = ChatGoogle(**kwargs)
+    except TypeError as exc:
+        log("ChatGoogle refused the thinking kwargs (%s), using create_llm" % exc)
+        return None
+    except Exception as exc:
+        log("ChatGoogle build failed (%s: %s), using create_llm" % (type(exc).__name__, exc))
+        return None
+    log("using ChatGoogle on %s with thinking_level=%s thinking_budget=%s"
+        % (model, level, budget))
+    return client
+
+
+def _make_llm(model: str = MODEL, key: str = "", thinking=NO_THINKING):
     """بنمرر المفتاح صريح، عشان يبقى هو الأولوية
     حتى لو فيه مفتاح تاني محفوظ جوه إعدادات الأداة."""
     from windows_use.cli.setup import create_llm
@@ -459,6 +496,10 @@ def _make_llm(model: str = MODEL, key: str = ""):
     if not key:
         keys = _read_keys()
         key = keys[0] if keys else ""
+    if key and thinking and (thinking[0] or thinking[1] is not None):
+        client = _google_client(model, key, thinking)
+        if client is not None:
+            return client
     if key:
         try:
             return create_llm(PROVIDER, model, api_key=key)
@@ -509,17 +550,16 @@ def snapshot() -> dict:
     return data
 
 
-def start_task(task: str, level: str) -> bool:
-    if level not in LEVELS:
-        level = DEFAULT_LEVEL
-    mode, model = LEVELS[level]
+def start_task(task: str, level: str = "") -> bool:
+    """بتبدأ مهمة واحدة. البارامتر level متساب بس عشان الصفحات القديمة اللي
+    لسه بتبعته، ومش بيغيّر حاجة: الإعداد ثابت لكل المهام."""
+    mode, model, thinking = RUN_MODE, RUN_MODEL, THINKING
     with _lock:
         if _state["status"] == "running":
             return False
         _state.update(
             status="running",
             task=task,
-            level=level,
             mode=mode,
             model=model,
             started_at=time.time(),
@@ -528,8 +568,9 @@ def start_task(task: str, level: str) -> bool:
             error="",
             detail="",
         )
-    log("task started (%s/%s): %s" % (level, model, task[:120].replace("\n", " ")))
-    threading.Thread(target=_run_task, args=(task, mode, model), daemon=True).start()
+    log("task started (%s/%s): %s" % (mode, model, task[:120].replace("\n", " ")))
+    threading.Thread(target=_run_task, args=(task, mode, model, thinking),
+                     daemon=True).start()
     return True
 
 
@@ -596,8 +637,20 @@ def _model_chain(model: str):
     return chain
 
 
-def _attempt(task: str, mode: str, model: str, key: str):
-    """محاولة واحدة بمفتاح وموديل معينين: بترجع (الرد، الخطأ) ومش بترمي استثناء."""
+def _is_thinking_error(message: str) -> bool:
+    """لو الموديل رفض إعداد التفكير (موديل أقدم مش بيعرفه مثلًا)."""
+    text = (message or "").lower()
+    if "thinking" not in text:
+        return False
+    hints = ("400", "invalid", "unsupported", "not supported", "unknown",
+             "failed_precondition", "cannot")
+    return any(hint in text for hint in hints)
+
+
+def _run_once(task: str, mode: str, model: str, key: str, thinking=NO_THINKING):
+    """محاولة واحدة بمفتاح وموديل وإعداد تفكير: (الرد، الخطأ) من غير استثناء."""
+    if model in _thinking_rejected:
+        thinking = NO_THINKING
     try:
         from windows_use.agent import Agent, Browser
 
@@ -605,7 +658,7 @@ def _attempt(task: str, mode: str, model: str, key: str):
 
         if key:
             _set_env_key(key)
-        llm = _make_llm(model, key)
+        llm = _make_llm(model, key, thinking)
         agent = Agent(
             mode=mode,
             llm=llm,
@@ -629,7 +682,21 @@ def _attempt(task: str, mode: str, model: str, key: str):
         return "", "%s: %s" % (type(exc).__name__, exc)
 
 
-def _rotate(task: str, mode: str, model: str):
+def _attempt(task: str, mode: str, model: str, key: str, thinking=NO_THINKING):
+    """محاولة واحدة، ولو الموديل رفض إعداد التفكير بنعيدها من غيره مرة واحدة.
+
+    كده لو موديل على مفتاحه مش بيعرف إعداد التفكير، المهمة تنجح زي الأول
+    بدل ما تقف بخطأ، والتنبيه بيتكتب في wug.log.
+    """
+    answer, error = _run_once(task, mode, model, key, thinking)
+    if error and thinking and _is_thinking_error(error):
+        log("model %s refused thinking %s, retrying without it" % (model, thinking))
+        _thinking_rejected.add(model)
+        return _run_once(task, mode, model, key, NO_THINKING)
+    return answer, error
+
+
+def _rotate(task: str, mode: str, model: str, thinking=NO_THINKING):
     """بتحاول على كل (مفتاح، موديل) لحد ما واحدة تنجح.
 
     بترجع (الرد، الخطأ، سطر ملاحظة). الحصة والحد اليومي بينقلوا للتجربة اللي بعدها،
@@ -648,7 +715,7 @@ def _rotate(task: str, mode: str, model: str):
 
     for key_index, key in enumerate(keys):
         for model_index, candidate in enumerate(models):
-            answer, attempt_error = _attempt(task, mode, candidate, key)
+            answer, attempt_error = _attempt(task, mode, candidate, key, thinking)
             if not attempt_error:
                 note = ""
                 if quota_key is not None:
@@ -682,7 +749,7 @@ def _rotate(task: str, mode: str, model: str):
     return "", last_error, "", same_project
 
 
-def _run_task(task: str, mode: str, model: str) -> None:
+def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
     answer = ""
     error = ""
     detail = ""
@@ -696,7 +763,7 @@ def _run_task(task: str, mode: str, model: str) -> None:
             pass
 
         _apply_key()
-        answer, error, note, same_project = _rotate(task, mode, model)
+        answer, error, note, same_project = _rotate(task, mode, model, thinking)
         if same_project:
             _maybe_same_project_notice()
 
@@ -844,16 +911,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "الطلب مش مفهوم."})
                 return
             task = str(payload.get("task") or "").strip()
-            level = str(payload.get("level") or DEFAULT_LEVEL).strip().lower()
-            if level not in LEVELS:
-                level = DEFAULT_LEVEL
             if not task:
                 self._json(400, {"error": "اكتب المهمة الأول."})
                 return
             if len(task) > MAX_TASK_CHARS:
                 self._json(400, {"error": "المهمة طويلة أوي، قسّمها على أكتر من مرة."})
                 return
-            if not start_task(task, level):
+            if not start_task(task):
                 self._json(409, {"error": "فيه مهمة شغالة بالفعل. استنى تخلص الأول."})
                 return
             self._json(200, snapshot())
