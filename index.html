@@ -28,7 +28,18 @@
     font-size:16px;
   }
   .app{max-width:780px;margin:0 auto;padding:26px 16px 60px}
-  header{margin-bottom:16px}
+  header{
+    margin-bottom:16px;
+    display:flex;align-items:flex-start;justify-content:space-between;
+    gap:14px;flex-wrap:wrap;
+  }
+  .toplinks{display:flex;align-items:center;gap:2px;flex:0 0 auto;padding-top:5px}
+  .toplinks button{
+    background:none;border:0;color:#a9b6bf;
+    font-family:inherit;font-size:12.5px;cursor:pointer;
+    text-decoration:underline;padding:2px 8px;
+  }
+  .toplinks button:hover{color:var(--accent)}
   h1{font-size:23px;margin:0 0 4px;font-weight:700}
   .sub{color:var(--muted);font-size:14px}
 
@@ -304,8 +315,14 @@
 <body>
 <div class="app">
   <header>
-    <h1>أوامر الجهاز</h1>
-    <div class="sub">اكتب المهمة أو اتكلم، والأداة بتنفذها على الجهاز لوحدها.</div>
+    <div>
+      <h1>أوامر الجهاز</h1>
+      <div class="sub">اكتب المهمة أو اتكلم، والأداة بتنفذها على الجهاز لوحدها.</div>
+    </div>
+    <div class="toplinks">
+      <button id="updateApp" type="button">تحديث</button>
+      <button id="changeKey" class="hidden" type="button">تغيير المفتاح</button>
+    </div>
   </header>
 
   <div id="keycard" class="keycard hidden">
@@ -360,8 +377,6 @@
   <div id="log" class="log"></div>
 
   <div class="footlink">
-    <button id="updateApp" type="button">تحديث</button>
-    <button id="changeKey" class="hidden" type="button">تغيير المفتاح</button>
     <button id="quitApp" type="button">إيقاف البرنامج</button>
   </div>
 </div>
