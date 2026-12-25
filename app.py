@@ -1,0 +1,921 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# windows-use-gui-marker v1
+"""واجهة عربية محلية لأداة windows-use.
+
+بتفتح صفحة في المتصفح، وانت بتكتب المهمة أو بتتكلم، والأداة بتنفذها على الجهاز.
+محتاجة بايثون + windows-use متثبتين على نفس الجهاز.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOST = "127.0.0.1"
+PORT = 8765
+PROVIDER = "google"
+MAX_TASK_CHARS = 3000
+MODEL = "gemini-3.5-flash-lite"      # الموديل المضمون على مفتاحه
+STRONG_MODEL = "gemini-3.5-flash"    # أقوى، وممكن مايكونش متاح على مفتاحه
+
+# أسرع / متوسط / أدق: كل واحد ليه مود وكيل
+LEVELS = {
+    "fast": ("flash", MODEL),
+    "medium": ("normal", MODEL),
+    "accurate": ("normal", STRONG_MODEL),
+}
+DEFAULT_LEVEL = "medium"
+
+BASE_DIR = Path(__file__).resolve().parent
+INDEX_FILE = BASE_DIR / "index.html"
+KEY_FILE = BASE_DIR / ".gemini_key"          # النسخة القديمة، مفتاح واحد
+KEYS_FILE = BASE_DIR / ".gemini_keys"        # الجديدة، مفتاح في كل سطر
+NOTICE_FILE = BASE_DIR / ".gemini_keys_notice"  # بصمة آخر مجموعة مفاتيح اتقالها التنبيه
+MAX_KEYS = 10
+LOG_FILE = BASE_DIR / "wug.log"
+APP_FILE = BASE_DIR / "app.py"
+
+# التحديث من جيتهاب: الملفين دول بس هما اللي بيتنزّلوا.
+# البصمة اللي تحت موجودة جوه كل ملف، وبنستخدمها عشان نتأكد إن اللي نزل
+# هو ملفات البرنامج فعلًا، مش صفحة خطأ ولا تحميل ناقص.
+APP_MARKER = "# windows-use-gui-marker v1"
+INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
+RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
+UPDATE_FILES = ("app.py", "index.html")
+UPDATE_TIMEOUT = 20
+
+MISSING_PACKAGE_MSG = (
+    "أداة windows-use مش متثبتة على الجهاز.\n"
+    "افتح PowerShell واكتب الأمر ده:\n"
+    "python -m pip install windows-use"
+)
+
+MISSING_KEY_MSG = (
+    "مفتاح Gemini مش متسجل.\n"
+    "الصق مفتاحك في خانة المفاتيح اللي فوق ودوس حفظ المفاتيح، وهتشتغل على طول من غير ما تقفل حاجة.\n"
+    "لو عندك أكتر من مفتاح، حط كل مفتاح في سطر لوحده، والبرنامج هيبدّل لوحده لما واحد يخلص.\n\n"
+    "ولو حبيت طريقة تانية، من PowerShell:\n"
+    "python -m windows_use.cli -p google -m gemini-3.5-flash-lite\n"
+    "وبعدين اكتب: \\key والصق المفتاح."
+)
+
+CREATE_NO_WINDOW = 0x08000000
+
+
+def _hidden_run(original):
+    """نسخة من subprocess.run بتخفي نافذة الأوامر.
+
+    windows_use بينادي PowerShell بـ subprocess.run من غير creationflags،
+    فكل نداء بيفتح نافذة سودة تلمع وتبعّي الشغل. بنظبطها من هنا بدل ما نعدل
+    الحزمة المتثبتة على الجهاز. على غير ويندوز مفيش أي تغيير.
+    """
+
+    def run(*args, **kwargs):
+        if not kwargs.get("creationflags"):
+            kwargs["creationflags"] = CREATE_NO_WINDOW
+        return original(*args, **kwargs)
+
+    run._wug_hidden = True
+    return run
+
+
+if os.name == "nt" and not getattr(subprocess.run, "_wug_hidden", False):
+    subprocess.run = _hidden_run(subprocess.run)
+
+
+_lock = threading.Lock()
+_state = {
+    "status": "idle",          # idle | running | done | error
+    "task": "",
+    "started_at": None,
+    "finished_at": None,
+    "answer": "",
+    "error": "",
+    "detail": "",
+    "setup_error": "",
+    "needs_key": False,
+    "key_count": 0,
+    "key_hints": [],
+    "key_notice": "",
+    "level": DEFAULT_LEVEL,
+    "mode": LEVELS[DEFAULT_LEVEL][0],
+    "model": LEVELS[DEFAULT_LEVEL][1],
+}
+
+
+def log(message: str) -> None:
+    """سطر في wug.log، لأن البرنامج بيشتغل من غير نافذة أوامر."""
+    line = "%s  %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message)
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        pass
+
+
+def _read_key_file() -> str:
+    try:
+        return KEY_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _keys_signature(keys) -> str:
+    joined = "\n".join(keys or [])
+    return hashlib.sha1(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def _maybe_same_project_notice() -> None:
+    """المفاتيح من نفس مشروع Google مش بتزود الحصة، وده مش مقروء من شكل المفتاح
+    فبنستنتجه من إن مفتاحين فشلوا على نفس الموديل بنفس خطأ الحصة."""
+    keys = _read_keys()
+    if len(keys) < 2:
+        return
+    signature = _keys_signature(keys)
+    try:
+        shown = NOTICE_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        shown = ""
+    if shown == signature:
+        return   # اتقالت خلاص للمجموعة دي
+    text = ("المفاتيح اللي عندك باين إنها من نفس مشروع Google، "
+            "فزيادة المفاتيح مش هتزود الحصة اليومية. الحصة بترجع بكره، "
+            "أو بتتشال لما تفعّل الدفع على المشروع.")
+    with _lock:
+        _state["key_notice"] = text
+        _state["key_notice_sig"] = signature
+    try:
+        NOTICE_FILE.write_text(signature + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _key_hint(key: str) -> str:
+    """بصمة قصيرة للمفتاح تظهر في الصفحة، من غير ما نعرض المفتاح نفسه."""
+    if len(key) <= 8:
+        return "•" * len(key)
+    return "•" * 8 + key[-4:]
+
+
+def _refresh_key_state() -> None:
+    keys = _read_keys()
+    setup_error, needs_key = check_setup()
+    signature = _keys_signature(keys)
+    with _lock:
+        _state["setup_error"] = setup_error
+        _state["needs_key"] = needs_key
+        _state["key_count"] = len(keys)
+        _state["key_hints"] = [_key_hint(key) for key in keys]
+        if _state.get("key_notice_sig") and _state["key_notice_sig"] != signature:
+            _state["key_notice"] = ""
+            _state["key_notice_sig"] = ""
+
+
+def _key_error(keys) -> str:
+    if not keys:
+        return "الصق المفتاح الأول."
+    if len(keys) > MAX_KEYS:
+        return "الحد الأقصى %d مفتاح." % MAX_KEYS
+    for one in keys:
+        if len(one) > 200:
+            return "فيه مفتاح طويل أوي. اتأكد إنك لصقت المفتاح صح."
+    return ""
+
+
+def _read_keys_file() -> str:
+    try:
+        return KEYS_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _parse_keys(raw: str):
+    """مفتاح في كل سطر، وبنقبل كمان الفواصل والمسافات بينهم."""
+    keys = []
+    for piece in re.split(r"[\s,;]+", raw or ""):
+        key = piece.strip()
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _read_keys():
+    keys = _parse_keys(_read_keys_file())
+    if not keys:
+        legacy = _read_key_file()
+        if legacy:
+            keys = _parse_keys(legacy)
+    return keys
+
+
+def _save_keys(keys) -> None:
+    KEYS_FILE.write_text("\n".join(keys) + "\n", encoding="utf-8")
+    try:
+        os.chmod(KEYS_FILE, 0o600)
+    except OSError:
+        pass
+    try:
+        if KEY_FILE.exists():
+            KEY_FILE.unlink()   # الملف القديم بقى مش محتاجينه
+    except OSError:
+        pass
+
+
+def _save_key_file(key: str) -> None:
+    _save_keys([key])
+
+
+def _store_in_windows_use(key: str) -> None:
+    """بونص اختياري: نخلي الأداة نفسها تعرف المفتاح كمان.
+    في نسخ كتير الدالة دي بترفض لو الأداة مش متظبطة، وده عادي،
+    والملف .gemini_key بيفضل هو الطريق اللي شغال."""
+    try:
+        from windows_use.cli.config import update_provider_api_key
+        update_provider_api_key(PROVIDER, key)
+    except Exception:
+        pass
+
+
+_env_from_keys = False
+
+
+def _set_env_key(key: str) -> None:
+    """بنحط المفتاح في متغير البيئة، وفاكرين إننا اللي حطيناه
+    عشان نعرف نشيله لو المفاتيح اتشالت من الصفحة."""
+    global _env_from_keys
+    if key:
+        os.environ["GEMINI_API_KEY"] = key
+        _env_from_keys = True
+    elif _env_from_keys:
+        os.environ.pop("GEMINI_API_KEY", None)
+        _env_from_keys = False
+
+
+def _apply_key() -> None:
+    """المفتاح اللي اتحفظ من الصفحة هو الأولوية،
+    ومفتاح فاضي في start.bat مايمنعش المفتاح المحفوظ جوه الأداة."""
+    keys = _read_keys()
+    if keys:
+        _set_env_key(keys[0])
+        return
+    if _env_from_keys:
+        _set_env_key("")
+        return
+    if not os.environ.get("GEMINI_API_KEY", "").strip():
+        os.environ.pop("GEMINI_API_KEY", None)
+
+
+def _make_llm(model: str = MODEL, key: str = ""):
+    """بنمرر المفتاح صريح، عشان يبقى هو الأولوية
+    حتى لو فيه مفتاح تاني محفوظ جوه إعدادات الأداة."""
+    from windows_use.cli.setup import create_llm
+
+    key = (key or "").strip()
+    if not key:
+        keys = _read_keys()
+        key = keys[0] if keys else ""
+    if key:
+        try:
+            return create_llm(PROVIDER, model, api_key=key)
+        except TypeError:
+            pass  # نسخة create_llm مفيهاش api_key
+    return create_llm(PROVIDER, model)
+
+
+def check_setup():
+    """بترجع (رسالة عربي أو نص فاضي، محتاج مفتاح؟)."""
+    try:
+        if importlib.util.find_spec("windows_use") is None:
+            return MISSING_PACKAGE_MSG, False
+    except Exception:
+        return MISSING_PACKAGE_MSG, False
+
+    try:
+        from windows_use.cli.setup import create_llm
+    except Exception as exc:
+        return (
+            "في جزء من أداة windows-use مش راضي يتحمل على الجهاز، فالصفحة مش قادرة تشغلها.\n"
+            "ده مش من مفتاحك ولا من إعداداتك، دي حاجة في الأداة نفسها.\n"
+            "ابعت السطر اللي تحت (تفاصيل تقنية) وأنا أظبطها.\n\n"
+            "تفاصيل تقنية: %s: %s" % (type(exc).__name__, exc)
+        ), False
+
+    try:
+        _apply_key()
+        _make_llm()
+    except Exception as exc:
+        return MISSING_KEY_MSG + "\n\nتفاصيل تقنية: %s: %s" % (type(exc).__name__, exc), True
+
+    return "", False
+
+
+def snapshot() -> dict:
+    with _lock:
+        data = dict(_state)
+    started = data.get("started_at")
+    finished = data.get("finished_at")
+    if data["status"] == "running" and started:
+        elapsed = time.time() - started
+    elif started and finished:
+        elapsed = finished - started
+    else:
+        elapsed = 0
+    data["elapsed"] = int(elapsed)
+    return data
+
+
+def start_task(task: str, level: str) -> bool:
+    if level not in LEVELS:
+        level = DEFAULT_LEVEL
+    mode, model = LEVELS[level]
+    with _lock:
+        if _state["status"] == "running":
+            return False
+        _state.update(
+            status="running",
+            task=task,
+            level=level,
+            mode=mode,
+            model=model,
+            started_at=time.time(),
+            finished_at=None,
+            answer="",
+            error="",
+            detail="",
+        )
+    log("task started (%s/%s): %s" % (level, model, task[:120].replace("\n", " ")))
+    threading.Thread(target=_run_task, args=(task, mode, model), daemon=True).start()
+    return True
+
+
+def _is_model_error(message: str) -> bool:
+    """أخطاء من نوع الموديل مش موجود على المفتاح، مش أخطاء مهام."""
+    text = (message or "").lower()
+    if "model" not in text:
+        return False
+    hints = ("404", "not_found", "not found", "no longer available",
+             "does not exist", "unknown", "invalid", "not supported", "not available")
+    return any(hint in text for hint in hints)
+
+
+QUOTA_RAW = (
+    "خلصت حصة النهارده على الموديلات المتاحة.\n"
+    "الحساب المجاني ليه 20 طلب في اليوم لكل موديل، والحصة بترجع %s.\n"
+    "لو مستعجل: استنى بكرة، أو فعّل الدفع على مفتاحك من Google AI Studio عشان تشيل الحد."
+)
+
+
+def _is_quota_error(message: str) -> bool:
+    """أخطاء الحصة والحد اليومي، مش أخطاء مهام."""
+    text = (message or "").lower()
+    if not text:
+        return False
+    hints = ("429", "resource_exhausted", "quota", "rate limit", "rate-limit",
+             "ratelimit", "too many requests", "exceeded your current quota")
+    return any(hint in text for hint in hints)
+
+
+def _quota_wait_text(message: str) -> str:
+    """بنحاول نطلع وقت رجوع الحصة من نص الخطأ، ولو مش واضح بنقول كلام عام."""
+    text = message or ""
+    match = re.search(r'retrydelay"?\s*:\s*"?(\d+(?:\.\d+)?)s', text, re.IGNORECASE)
+    seconds = None
+    if match:
+        seconds = float(match.group(1))
+    else:
+        match = re.search(r'retry in\s+(\d+(?:\.\d+)?)\s*(h|m|s)', text, re.IGNORECASE)
+        if match:
+            value = float(match.group(1))
+            unit = match.group(2).lower()
+            seconds = value * 3600 if unit == "h" else (value * 60 if unit == "m" else value)
+    if seconds is None:
+        return "بعد شوية ساعات"
+    hours = max(1, int(round(seconds / 3600.0)))
+    if hours == 1:
+        return "بعد حوالي ساعة"
+    if hours <= 10:
+        return "بعد حوالي %d ساعات" % hours
+    return "بعد حوالي %d ساعة" % hours
+
+
+def _quota_message(message: str) -> str:
+    return QUOTA_RAW % _quota_wait_text(message)
+
+
+def _model_chain(model: str):
+    """موديل المستوى الأول، وبعده موديلات المستويات التانية."""
+    chain = [model]
+    for candidate in (MODEL, STRONG_MODEL):
+        if candidate not in chain:
+            chain.append(candidate)
+    return chain
+
+
+def _attempt(task: str, mode: str, model: str, key: str):
+    """محاولة واحدة بمفتاح وموديل معينين: بترجع (الرد، الخطأ) ومش بترمي استثناء."""
+    try:
+        from windows_use.agent import Agent, Browser
+
+        if key:
+            _set_env_key(key)
+        llm = _make_llm(model, key)
+        agent = Agent(
+            mode=mode,
+            llm=llm,
+            browser=Browser.EDGE,
+            auto_minimize=False,
+            log_to_console=False,
+            log_to_file=False,
+            max_steps=200,
+        )
+        result = agent.invoke(task)
+        result_error = str(getattr(result, "error", None) or "").strip()
+        content = str(getattr(result, "content", None) or "").strip()
+        if result_error:
+            return "", result_error
+        if content:
+            return content, ""
+        if getattr(result, "is_done", False):
+            return "تم تنفيذ المهمة.", ""
+        return "", "المهمة وقفت قبل ما تخلص، ومفيش رد راجع من الأداة."
+    except Exception as exc:
+        return "", "%s: %s" % (type(exc).__name__, exc)
+
+
+def _rotate(task: str, mode: str, model: str):
+    """بتحاول على كل (مفتاح، موديل) لحد ما واحدة تنجح.
+
+    بترجع (الرد، الخطأ، سطر ملاحظة). الحصة والحد اليومي بينقلوا للتجربة اللي بعدها،
+    وأي خطأ تاني بيوقف على طول زي الأول.
+    """
+    keys = _read_keys()
+    models = _model_chain(model)
+    if not keys:
+        return "", MISSING_KEY_MSG, "", False
+
+    last_error = ""
+    quota_key = None
+    quota_model = None
+    quota_models = {}          # رقم المفتاح -> الموديلات اللي خلصت حصتها عليه
+    same_project = False
+
+    for key_index, key in enumerate(keys):
+        for model_index, candidate in enumerate(models):
+            answer, attempt_error = _attempt(task, mode, candidate, key)
+            if not attempt_error:
+                note = ""
+                if quota_key is not None:
+                    if key_index != quota_key:
+                        note = ("مفتاح رقم %d خلصت حصته النهارده، "
+                                "فبدّلت على مفتاح رقم %d وكملت." % (quota_key + 1, key_index + 1))
+                    else:
+                        note = ("موديل %s خلصت حصته على مفتاح رقم %d، "
+                                "فبدّلت على %s." % (quota_model, key_index + 1, candidate))
+                elif model_index > 0:
+                    note = ("الموديل الأقوى (%s) مش متاح على مفتاحك، "
+                            "فشغّلت المهمة تاني على الموديل الأخف (%s)." % (model, candidate))
+                return answer, "", note, same_project
+
+            last_error = attempt_error
+            if _is_quota_error(attempt_error):
+                quota_key = key_index
+                quota_model = candidate
+                quota_models.setdefault(key_index, set()).add(candidate)
+                for other_index, models in quota_models.items():
+                    if other_index != key_index and candidate in models:
+                        same_project = True
+                log("key %d / model %s out of quota, moving on" % (key_index + 1, candidate))
+                continue
+            if _is_model_error(attempt_error):
+                log("model %s not available on key %d, trying the next model" % (
+                    candidate, key_index + 1))
+                continue
+            return "", attempt_error, "", same_project
+
+    return "", last_error, "", same_project
+
+
+def _run_task(task: str, mode: str, model: str) -> None:
+    answer = ""
+    error = ""
+    detail = ""
+    note = ""
+    try:
+        # التحكم في واجهة ويندوز محتاج COM متظبط في نفس التراس اللي بيشتغل فيه
+        try:
+            import comtypes
+            comtypes.CoInitialize()
+        except Exception:
+            pass
+
+        _apply_key()
+        answer, error, note, same_project = _rotate(task, mode, model)
+        if same_project:
+            _maybe_same_project_notice()
+
+        # كل المفاتيح والموديلات خلصت حصتها: رسالة عربي واضحة والخطأ التقني تحت
+        if error and _is_quota_error(error):
+            answer = _quota_message(error)
+            detail = error
+            error = ""
+    except Exception as exc:
+        error = "%s: %s" % (type(exc).__name__, exc)
+
+    if note and answer:
+        answer = note + "\n\n" + answer
+
+    log("task finished: status=%s error=%s" % ("error" if error else "done", (error or "")[:200]))
+    with _lock:
+        _state["status"] = "error" if error else "done"
+        _state["answer"] = answer
+        _state["error"] = error
+        _state["detail"] = detail
+        _state["finished_at"] = time.time()
+
+
+def _fetch_remote(name: str) -> bytes:
+    """بينزّل ملف من آخر نسخة على جيتهاب."""
+    url = RAW_BASE + name
+    request = urllib.request.Request(url, headers={"User-Agent": "windows-use-gui"})
+    with urllib.request.urlopen(request, timeout=UPDATE_TIMEOUT) as response:
+        return response.read()
+
+
+def _check_download(name: str, data: bytes) -> str:
+    """بنتأكد إن الملف اللي نزل سليم قبل ما نلمس الملفات اللي على الجهاز."""
+    if not data or len(data) < 500:
+        return "الملف اللي نزل ناقص، فمفيش حاجة اتغيرت."
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "الملف اللي نزل مش سليم، فمفيش حاجة اتغيرت."
+    if name == "app.py":
+        if APP_MARKER not in text:
+            return "الملف اللي نزل مش ملف البرنامج بتاعنا، فمفيش حاجة اتغيرت."
+        if "def main(" not in text or "__main__" not in text:
+            return "الملف اللي نزل ناقص، فمفيش حاجة اتغيرت."
+    else:
+        if INDEX_MARKER not in text:
+            return "ملف الصفحة اللي نزل مش ملفنا، فمفيش حاجة اتغيرت."
+        if "</html>" not in text or len(text) < 3000:
+            return "ملف الصفحة اللي نزل ناقص، فمفيش حاجة اتغيرت."
+    return ""
+
+
+def _write_atomic(target: Path, data: bytes) -> None:
+    """بيكتب الملف الجديد جنبه الأول، وبعدين بيستبدله في خطوة واحدة."""
+    temp = target.with_name(target.name + ".new")
+    temp.write_bytes(data)
+    os.replace(str(temp), str(target))
+
+
+_restart_requested = threading.Event()
+
+
+def _request_restart(server) -> None:
+    """بنسيب رد التحديث يوصل للمتصفح الأول، وبعدين نقفل السيرفر.
+
+    الافتتاح نفسه بيحصل في main() بعد ما السيرفر يقفل، عشان مفيش نسختين
+    يتخانقوا على نفس البورت.
+    """
+    time.sleep(0.5)
+    _restart_requested.set()
+    try:
+        server.shutdown()
+    except Exception:
+        pass
+
+
+def _launch_new_instance() -> None:
+    """بيفتح نسخة جديدة من البرنامج بنفس البايثون اللي شغال بيه دلوقتي."""
+    env = dict(os.environ)
+    env["WINDOWS_USE_GUI_NO_BROWSER"] = "1"  # الصفحة المفتوحة هي اللي هتعيد تحميل نفسها
+    flags = 0
+    if os.name == "nt":
+        flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen(
+            [sys.executable, str(APP_FILE)],
+            cwd=str(BASE_DIR),
+            env=env,
+            creationflags=flags,
+            close_fds=True,
+        )
+    except Exception as exc:
+        log("restart failed: %s" % exc)
+        return
+    log("restarted with the new version")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "WindowsUseGUI/1.0"
+
+    def log_message(self, fmt, *args):  # نخلّي نافذة الأوامر هادية
+        return
+
+    def _send(self, code, body, content_type):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send(code, body, "application/json; charset=utf-8")
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            try:
+                body = INDEX_FILE.read_bytes()
+            except OSError:
+                self._send(500, "index.html مش موجود جنب app.py".encode("utf-8"),
+                           "text/plain; charset=utf-8")
+                return
+            self._send(200, body, "text/html; charset=utf-8")
+        elif path == "/api/state":
+            self._json(200, snapshot())
+        elif path == "/favicon.ico":
+            self._send(204, b"", "image/x-icon")
+        else:
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        raw = self.rfile.read(length) if length > 0 else b""
+
+        if path == "/api/run":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                self._json(400, {"error": "الطلب مش مفهوم."})
+                return
+            task = str(payload.get("task") or "").strip()
+            level = str(payload.get("level") or DEFAULT_LEVEL).strip().lower()
+            if level not in LEVELS:
+                level = DEFAULT_LEVEL
+            if not task:
+                self._json(400, {"error": "اكتب المهمة الأول."})
+                return
+            if len(task) > MAX_TASK_CHARS:
+                self._json(400, {"error": "المهمة طويلة أوي، قسّمها على أكتر من مرة."})
+                return
+            if not start_task(task, level):
+                self._json(409, {"error": "فيه مهمة شغالة بالفعل. استنى تخلص الأول."})
+                return
+            self._json(200, snapshot())
+        elif path == "/api/key":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                self._json(400, {"error": "الطلب مش مفهوم."})
+                return
+
+            action = str(payload.get("action") or "set").strip().lower()
+            raw_key = str(payload.get("key") or "")
+            keys = _read_keys()
+
+            if action == "delete":
+                try:
+                    index = int(payload.get("index"))
+                except (TypeError, ValueError):
+                    self._json(400, {"error": "مفتاح غلط."})
+                    return
+                if index < 0 or index >= len(keys):
+                    self._json(400, {"error": "المفتاح مش موجود."})
+                    return
+                keys.pop(index)
+                try:
+                    if keys:
+                        _save_keys(keys)
+                    else:
+                        if KEYS_FILE.exists():
+                            KEYS_FILE.unlink()
+                        if KEY_FILE.exists():
+                            KEY_FILE.unlink()
+                except OSError as exc:
+                    self._json(500, {"error": "مش قادر أحفظ الملف: %s" % exc})
+                    return
+            elif action == "update":
+                try:
+                    index = int(payload.get("index"))
+                except (TypeError, ValueError):
+                    self._json(400, {"error": "مفتاح غلط."})
+                    return
+                if index < 0 or index >= len(keys):
+                    self._json(400, {"error": "المفتاح مش موجود."})
+                    return
+                new_keys = _parse_keys(raw_key)
+                problem = _key_error(new_keys)
+                if problem:
+                    self._json(400, {"error": problem})
+                    return
+                keys[index] = new_keys[0]
+                try:
+                    _save_keys(keys)
+                except OSError as exc:
+                    self._json(500, {"error": "مش قادر أحفظ الملف: %s" % exc})
+                    return
+            elif action == "add":
+                new_keys = _parse_keys(raw_key)
+                problem = _key_error(new_keys)
+                if problem:
+                    self._json(400, {"error": problem})
+                    return
+                for one in new_keys:
+                    if one not in keys:
+                        keys.append(one)
+                problem = _key_error(keys)
+                if problem:
+                    self._json(400, {"error": problem})
+                    return
+                try:
+                    _save_keys(keys)
+                except OSError as exc:
+                    self._json(500, {"error": "مش قادر أحفظ الملف: %s" % exc})
+                    return
+            else:  # set: القايمة كلها مرة واحدة
+                new_keys = _parse_keys(raw_key)
+                problem = _key_error(new_keys)
+                if problem:
+                    self._json(400, {"error": problem})
+                    return
+                keys = new_keys
+                try:
+                    _save_keys(keys)
+                except OSError as exc:
+                    self._json(500, {"error": "مش قادر أحفظ الملف: %s" % exc})
+                    return
+
+            if keys:
+                _store_in_windows_use(keys[0])
+            _refresh_key_state()
+            self._json(200, snapshot())
+        elif path == "/api/update":
+            with _lock:
+                busy = _state["status"] == "running"
+            if busy:
+                self._json(200, {
+                    "status": "busy",
+                    "message": "فيه مهمة شغالة دلوقتي. استنى تخلص وبعدين دوس تحديث.",
+                })
+                return
+
+            remote = {}
+            try:
+                for name in UPDATE_FILES:
+                    remote[name] = _fetch_remote(name)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    message = "النسخة الجديدة مش موجودة على السيرفر. جرب تاني بعد شوية."
+                else:
+                    message = "السيرفر رد بخطأ (%s). جرب تاني بعد شوية." % exc.code
+                self._json(200, {"status": "error", "message": message})
+                return
+            except Exception:
+                self._json(200, {
+                    "status": "error",
+                    "message": "مفيش اتصال بالإنترنت. اتأكد من الشبكة وجرب تاني.",
+                })
+                return
+
+            for name, data in remote.items():
+                problem = _check_download(name, data)
+                if problem:
+                    self._json(200, {"status": "error", "message": problem})
+                    return
+
+            changed = []
+            for name, data in remote.items():
+                target = BASE_DIR / name
+                try:
+                    current = target.read_bytes()
+                except OSError:
+                    current = b""
+                if current != data:
+                    changed.append((target, data))
+
+            if not changed:
+                self._json(200, {"status": "same"})
+                return
+
+            try:
+                for target, data in changed:
+                    if target.exists():
+                        backup = target.with_name(target.name + ".bak")
+                        backup.write_bytes(target.read_bytes())
+                    _write_atomic(target, data)
+            except OSError as exc:
+                log("update failed: %s" % exc)
+                self._json(200, {
+                    "status": "error",
+                    "message": "مش قادر أكتب الملفات الجديدة على الجهاز. جرب تاني.",
+                })
+                return
+
+            log("updated from GitHub: %s" % ", ".join(t.name for t, _ in changed))
+            self._json(200, {
+                "status": "updated",
+                "files": [t.name for t, _ in changed],
+            })
+            threading.Thread(target=_request_restart, args=(self.server,), daemon=True).start()
+            return
+        elif path == "/api/quit":
+            self._json(200, {"ok": True})
+            log("quit requested from the page")
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+        elif path == "/api/recheck":
+            _refresh_key_state()
+            self._json(200, snapshot())
+        else:
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+
+
+def _already_running(port: int) -> bool:
+    """لو البرنامج شغال بالفعل، منفتحش نسخة تانية."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://%s:%d/api/state" % (HOST, port), timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return isinstance(data, dict) and "status" in data
+    except Exception:
+        return False
+
+
+def _open_browser(url: str) -> None:
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
+def main() -> int:
+    if not INDEX_FILE.exists():
+        print("index.html is missing next to app.py")
+        log("startup failed: index.html missing")
+        return 1
+
+    _refresh_key_state()
+
+    if _already_running(PORT):
+        url = "http://%s:%d/" % (HOST, PORT)
+        log("already running, opening the page only")
+        if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
+            _open_browser(url)
+        return 0
+
+    server = None
+    port = PORT
+    for candidate in (PORT, 8766, 8767, 8768, 0):
+        try:
+            server = ThreadingHTTPServer((HOST, candidate), Handler)
+            port = server.server_address[1]
+            break
+        except OSError:
+            continue
+    if server is None:
+        print("Could not start the local server on 127.0.0.1")
+        log("startup failed: could not bind a local port")
+        return 1
+
+    url = "http://%s:%d/" % (HOST, port)
+    print("windows-use GUI is running at: %s" % url)
+    print("Leave this window open. Close it to stop the app.")
+    log("started on %s (key file: %s)" % (url, "found" if _read_key_file() else "none"))
+
+    if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
+        threading.Timer(0.8, lambda: _open_browser(url)).start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+    if _restart_requested.is_set():
+        _launch_new_instance()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
