@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="ar" dir="rtl">
 <!-- windows-use-gui-marker v1 -->
 <head>
@@ -279,6 +279,25 @@
     max-width:80vw;text-align:center;
   }
   #toast.show{opacity:1}
+  .logbar{
+    margin-top:18px;display:flex;align-items:center;justify-content:flex-end;
+    gap:10px;min-height:28px;
+  }
+  .logclear{
+    background:none;border:0;color:#93a4b0;font-family:inherit;font-size:13px;
+    cursor:pointer;text-decoration:underline;padding:2px 6px;
+  }
+  .logclear:hover{color:var(--err)}
+  .logconfirm{
+    display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted);
+    background:#fff;border:1px solid var(--line);border-radius:11px;padding:5px 12px;
+  }
+  .logconfirm button{
+    background:none;border:0;font-family:inherit;font-size:13px;cursor:pointer;
+    text-decoration:underline;padding:2px 4px;
+  }
+  .logconfirm .yes{color:var(--err)}
+  .logconfirm .no{color:var(--muted)}
   .hidden{display:none !important}
 </style>
 </head>
@@ -330,6 +349,14 @@
     <span id="elapsed" class="elapsed">0:00</span>
   </div>
 
+  <div id="logBar" class="logbar hidden">
+    <button id="clearLog" class="logclear" type="button">مسح السجل</button>
+    <span id="logConfirm" class="logconfirm hidden">
+      <span>تمسح السجل كله؟</span>
+      <button id="logYes" class="yes" type="button">امسح</button>
+      <button id="logNo" class="no" type="button">إلغاء</button>
+    </span>
+  </div>
   <div id="log" class="log"></div>
 
   <div class="footlink">
@@ -362,6 +389,11 @@
   var changeKeyBtn = document.getElementById('changeKey');
   var quitBtn = document.getElementById('quitApp');
   var updateBtn = document.getElementById('updateApp');
+  var logBarEl = document.getElementById('logBar');
+  var clearLogBtn = document.getElementById('clearLog');
+  var logConfirmEl = document.getElementById('logConfirm');
+  var logYesBtn = document.getElementById('logYes');
+  var logNoBtn = document.getElementById('logNo');
   var toastEl = document.getElementById('toast');
 
   var running = false;
@@ -470,7 +502,37 @@
     }
 
     logEl.insertBefore(card, logEl.firstChild);
+    updateLogBar();
   }
+
+  // زرار "مسح السجل" بيظهر بس لما يبقى فيه كروت في الصفحة،
+  // وبيمسح الكروت اللي في الصفحة بس: المفاتيح والإعدادات مش بتتلمس.
+  function updateLogBar() {
+    var hasCards = logEl.childElementCount > 0;
+    logBarEl.classList.toggle('hidden', !hasCards);
+    if (!hasCards) {
+      logConfirmEl.classList.add('hidden');
+      clearLogBtn.classList.remove('hidden');
+    }
+  }
+
+  clearLogBtn.addEventListener('click', function () {
+    clearLogBtn.classList.add('hidden');
+    logConfirmEl.classList.remove('hidden');
+  });
+
+  logNoBtn.addEventListener('click', function () {
+    logConfirmEl.classList.add('hidden');
+    clearLogBtn.classList.remove('hidden');
+  });
+
+  logYesBtn.addEventListener('click', function () {
+    logEl.textContent = '';
+    logConfirmEl.classList.add('hidden');
+    clearLogBtn.classList.remove('hidden');
+    updateLogBar();
+    toast('اتمسح السجل');
+  });
 
   function applyState(s) {
     running = s.status === 'running';

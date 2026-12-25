@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # windows-use-gui-marker v1
 """واجهة عربية محلية لأداة windows-use.
@@ -94,6 +94,178 @@ def _hidden_run(original):
 
 if os.name == "nt" and not getattr(subprocess.run, "_wug_hidden", False):
     subprocess.run = _hidden_run(subprocess.run)
+
+# --------------------------------------------------------------- الكتابة
+# windows_use بيكتب بـ uia.SendKeys، وده بيبعت النص حرف حرف على إنه ضغطات
+# كيبورد. مع العربي (وأي لغة مش إنجليزي) ده مش مضمون: الحرف بيضيع أو النص
+# بيطلع ناقص، والوكيل بيعيد المحاولة كذا مرة فالمهمة بتاخد دقايق وفي الآخر
+# أحيانًا مبيتكتبش حاجة خالص.
+#
+# الحل من غير ما نلمس الحزمة المتثبتة على الجهاز: بنستبدل Desktop.type بنسخة
+# بتحط النص في كليبورد ويندوز كـ CF_UNICODETEXT وبتدوس Ctrl+V. الكليبورد
+# بينقل أي لغة زي ما هي وبسرعة، وباقي السلوك زي ما هو (دوسة على المكان،
+# caret، مسح اللي مكتوب، وEnter في الآخر). ولو أي خطوة في الكليبورد فشلت
+# (مثلًا برنامج تاني ماسك الكليبورد) بنرجع للدالة الأصلية بالظبط، فمفيش
+# احتمال إن الكتابة تبقى أسوأ من الأول.
+CLIPBOARD_TEXT = 13          # CF_UNICODETEXT
+CLIPBOARD_OPEN_TRIES = 8
+CLIPBOARD_OPEN_SLEEP = 0.05
+CLIPBOARD_RESTORE_DELAY = 0.35   # نستنى البرنامج ياخد النص قبل ما نرجّع القديم
+
+
+def _open_clipboard() -> bool:
+    """بنفتح الكليبورد، وبنستنى شوية لو برنامج تاني ماسكه."""
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    for _ in range(CLIPBOARD_OPEN_TRIES):
+        try:
+            if user32.OpenClipboard(None):
+                return True
+        except Exception:
+            return False
+        time.sleep(CLIPBOARD_OPEN_SLEEP)
+    return False
+
+
+def _clipboard_get_text():
+    """اللي في الكليبورد لو نص، وإلا None (صورة أو ملف مثلًا)."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+
+    if not _open_clipboard():
+        return None
+    try:
+        if not user32.IsClipboardFormatAvailable(CLIPBOARD_TEXT):
+            return None
+        handle = user32.GetClipboardData(CLIPBOARD_TEXT)
+        if not handle:
+            return None
+        pointer = kernel32.GlobalLock(handle)
+        if not pointer:
+            return None
+        try:
+            return ctypes.wstring_at(pointer)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def _clipboard_set_text(text: str) -> bool:
+    """بتحط نص في الكليبورد كـ CF_UNICODETEXT. بترجع True لو نجحت."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+
+    buffer = ctypes.create_unicode_buffer(text)
+    size = ctypes.sizeof(buffer)
+    handle = kernel32.GlobalAlloc(0x0002, size)   # GMEM_MOVEABLE
+    if not handle:
+        return False
+    pointer = kernel32.GlobalLock(handle)
+    if not pointer:
+        kernel32.GlobalFree(handle)
+        return False
+    ctypes.memmove(pointer, buffer, size)
+    kernel32.GlobalUnlock(handle)
+
+    if not _open_clipboard():
+        kernel32.GlobalFree(handle)
+        return False
+    try:
+        if not user32.EmptyClipboard():
+            return False
+        if not user32.SetClipboardData(CLIPBOARD_TEXT, handle):
+            return False
+        handle = None   # بقى ملك الكليبورد، مش بنحرره
+        return True
+    finally:
+        user32.CloseClipboard()
+        if handle:
+            kernel32.GlobalFree(handle)
+
+
+def _patch_desktop_typing() -> bool:
+    """بتحط نسخة الكتابة بالكليبورد مكان Desktop.type، مرة واحدة بس.
+
+    بتتنادى قبل أول مهمة (مش وقت تشغيل الصفحة) عشان استيراد الحزمة بيتأخر
+    شوية، ومفيش داعي ندفع التكلفة دي على كل فتحة للبرنامج.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        from windows_use.agent.desktop import service as desktop_service
+    except Exception:
+        return False
+
+    desktop_class = getattr(desktop_service, "Desktop", None)
+    original = getattr(desktop_class, "type", None) if desktop_class else None
+    if original is None or getattr(original, "_wug_clipboard", False):
+        return False
+
+    def type_via_clipboard(self, loc, text, caret_position="none",
+                           clear="false", press_enter="false"):
+        uia = desktop_service.uia
+        saved = None
+        try:
+            x, y = loc
+            uia.Click(x, y)
+            if caret_position == "start":
+                uia.SendKeys("{Home}", waitTime=0.05)
+            elif caret_position == "end":
+                uia.SendKeys("{End}", waitTime=0.05)
+            if clear == "true":
+                desktop_service.sleep(0.5)
+                uia.SendKeys("{Ctrl}a", waitTime=0.05)
+                uia.SendKeys("{Back}", waitTime=0.05)
+            if text:
+                # لو الكليبورد فيه نص، بنحتفظ بيه ونرجعه بعد اللصق.
+                # لو فيه صورة أو ملف، مش بنقدر نرجعه ببلاش فبنسيبه.
+                saved = _clipboard_get_text()
+                if not _clipboard_set_text(text):
+                    raise RuntimeError("the clipboard is busy")
+                uia.SendKeys("{Ctrl}v", waitTime=0.05)
+                if saved is not None:
+                    time.sleep(CLIPBOARD_RESTORE_DELAY)
+                    _clipboard_set_text(saved)
+            if press_enter == "true":
+                uia.SendKeys("{Enter}", waitTime=0.05)
+            return None
+        except Exception as exc:
+            log("clipboard typing failed (%s: %s), using the old typing"
+                % (type(exc).__name__, exc))
+            if saved is not None:
+                try:
+                    _clipboard_set_text(saved)
+                except Exception:
+                    pass
+            return original(self, loc=loc, text=text, caret_position=caret_position,
+                            clear=clear, press_enter=press_enter)
+
+    type_via_clipboard._wug_clipboard = True
+    desktop_class.type = type_via_clipboard
+    log("desktop typing switched to the clipboard")
+    return True
+
 
 
 _lock = threading.Lock()
@@ -428,6 +600,8 @@ def _attempt(task: str, mode: str, model: str, key: str):
     """محاولة واحدة بمفتاح وموديل معينين: بترجع (الرد، الخطأ) ومش بترمي استثناء."""
     try:
         from windows_use.agent import Agent, Browser
+
+        _patch_desktop_typing()   # العربي بيتكتب بالكليبورد بدل SendKeys
 
         if key:
             _set_env_key(key)
