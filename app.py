@@ -510,6 +510,7 @@ _state = {
              "phrase": WAKE_PHRASE, "follow": False, "timing": None, "python": ""},
     "approval": {"pending": None, "mode": "ask"},
     "session": {"open": False, "at": 0},
+    "startup": False,
     "update": {"message": ""},
     "wake_python": "",
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
@@ -4051,11 +4052,92 @@ _double_esc = {"last": 0.0}
 DOUBLE_ESC_SECONDS = 1.2
 
 
+# ------------------------------------------------ التشغيل مع الويندوز
+# مفتاح واحد في Run بتاع المستخدم، بيتشال بنفس السهولة. مابنلمسش أي حاجة
+# تانية في الستارتب بتاعته.
+STARTUP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_NAME = "WindowsUseGUI"
+_page_seen = {"at": 0.0}
+
+
+def _pythonw() -> str:
+    """بايثون من غير نافذة أوامر، لو موجود."""
+    exe = sys.executable or "python"
+    if os.name == "nt":
+        candidate = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return exe
+
+
+def _startup_command() -> str:
+    return '"%s" "%s" --background' % (_pythonw(), APP_FILE)
+
+
+def _startup_get() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, STARTUP_NAME)
+        return bool(value)
+    except Exception:
+        return False
+
+
+def _startup_set(open_it: bool) -> bool:
+    """بتضيف أو بتشيل تشغيل البرنامج مع الويندوز. بترجع الحالة اللي اتطبقت."""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY, 0,
+                            winreg.KEY_SET_VALUE) as key:
+            if open_it:
+                winreg.SetValueEx(key, STARTUP_NAME, 0, winreg.REG_SZ, _startup_command())
+                log("startup: on (%s)" % _startup_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, STARTUP_NAME)
+                    log("startup: off")
+                except FileNotFoundError:
+                    pass
+    except Exception as exc:                       # noqa: BLE001
+        log("startup: failed (%s)" % exc)
+        return _startup_get()
+    with _lock:
+        _state["startup"] = _startup_get()
+    return _startup_get()
+
+
+def _startup_first_run() -> None:
+    """أول مرة: بنشغّله مع الويندوز لوحده، من غير ما نسأل."""
+    with _lock:
+        _state["startup"] = _startup_get()
+    marker = BASE_DIR / "startup_asked.txt"
+    if marker.exists():
+        return
+    try:
+        marker.write_text("1", encoding="utf-8")
+    except Exception:
+        pass
+    if not _startup_get():
+        _startup_set(True)
+
+
 def _session_set(open_it: bool) -> None:
     _session["open"] = bool(open_it)
     with _lock:
         _state["session"] = {"open": bool(open_it), "at": time.time()}
     log("session: %s" % ("open" if open_it else "closed"))
+    if open_it and time.time() - _page_seen["at"] > 15:
+        # مفيش صفحة مفتوحة: بنفتحها في المتصفح الافتراضي
+        url = "http://%s:%d/" % (HOST, _server_port["port"])
+        log("session: opening the page (%s)" % url)
+        _open_browser(url)
 
 
 def toggle_session() -> bool:
@@ -4119,6 +4201,8 @@ def _launch_new_instance() -> None:
     # النسخة الجديدة لازم تستنى القديمة تقفل بدل ما تفتكر إن فيه نسخة شغالة وتخرج.
     env["WINDOWS_USE_GUI_PORT"] = str(_server_port["port"])
     env["WINDOWS_USE_GUI_RESTART"] = "1"
+    if _is_background():
+        env["WINDOWS_USE_GUI_BACKGROUND"] = "1"
     flags = 0
     if os.name == "nt":
         flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
@@ -4143,6 +4227,8 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def _send(self, code, body, content_type):
+        if self.path.split("?", 1)[0] == "/api/state":
+            _page_seen["at"] = time.time()
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -4209,6 +4295,14 @@ class Handler(BaseHTTPRequestHandler):
             if not start_batch(tasks):
                 self._json(409, {"error": "فيه مهمة أو قائمة شغالة بالفعل. استنى تخلص الأول."})
                 return
+            self._json(200, snapshot())
+        elif path == "/api/startup":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            if "on" in payload:
+                _startup_set(bool(payload.get("on")))
             self._json(200, snapshot())
         elif path == "/api/session":
             try:
@@ -4378,6 +4472,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"status": "updated", "files": message.split(",")})
             threading.Thread(target=_request_restart, args=(self.server,), daemon=True).start()
             return
+        elif path == "/api/uninstall":
+            _startup_set(False)
+            self._json(200, {"ok": True})
+            log("uninstall: startup removed, quitting")
+            try:
+                _pill_stop()
+            except Exception:
+                pass
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
         elif path == "/api/quit":
             self._json(200, {"ok": True})
             log("quit requested from the page")
@@ -4404,6 +4508,13 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def _is_background() -> bool:
+    """اتفتح من تشغيل الويندوز؟ يعني من غير صفحة ومن غير نافذة أوامر."""
+    if "--background" in sys.argv:
+        return True
+    return os.environ.get("WINDOWS_USE_GUI_BACKGROUND") == "1"
+
+
 def _open_browser(url: str) -> None:
     try:
         webbrowser.open(url)
@@ -4428,7 +4539,7 @@ def main() -> int:
     if not restarting and _already_running(PORT):
         url = "http://%s:%d/" % (HOST, PORT)
         log("already running, opening the page only")
-        if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
+        if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1" and not _is_background():
             _open_browser(url)
         return 0
 
@@ -4477,8 +4588,10 @@ def main() -> int:
     threading.Thread(target=_wake_autostart, daemon=True).start()
     threading.Thread(target=_esc_hotkey, daemon=True).start()
     _pill_start()
+    if not _is_background():
+        _startup_first_run()
 
-    if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
+    if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1" and not _is_background():
         threading.Timer(0.3, lambda: _open_browser(url)).start()
 
     try:
