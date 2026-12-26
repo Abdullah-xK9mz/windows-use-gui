@@ -1196,8 +1196,8 @@ _fix_stdio()
 
 SAMPLE_RATE = 16000
 FRAME_SECONDS = 0.08
-FOLLOWUP_SECONDS = 10.0
-BUSY_WAIT_SECONDS = 40.0     # لو البرنامج لسه بينفّذ، نستنى الطلب يخلص      # نافذة المتابعة: تقدر تكمل كلامك من غير الاسم
+FOLLOWUP_SECONDS = 10.0      # نافذة المتابعة: تقدر تكمل كلامك من غير الاسم
+BUSY_WAIT_SECONDS = 40.0     # لو البرنامج لسه بينفّذ، نستنى الطلب يخلص
 FRAME = int(SAMPLE_RATE * FRAME_SECONDS)
 WAKE_THRESHOLD = 0.5
 SILENCE_SECONDS = 1.2
@@ -1282,11 +1282,18 @@ def wav_bytes(frames) -> bytes:
     return buffer.getvalue()
 
 
+_client = {"key": "", "obj": None}
+
+
 def transcribe(api_key: str, model: str, data: bytes) -> str:
     from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=api_key)
+    # عميل واحد بيتعاد استخدامه، مش عميل جديد مع كل طلب
+    if _client["obj"] is None or _client["key"] != api_key:
+        _client["obj"] = genai.Client(api_key=api_key)
+        _client["key"] = api_key
+    client = _client["obj"]
     response = client.models.generate_content(
         model=model,
         contents=[types.Part.from_bytes(data=data, mime_type="audio/wav"), PROMPT],
