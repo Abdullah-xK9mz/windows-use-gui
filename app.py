@@ -1821,6 +1821,20 @@ def _wake_python_has_pip(exe: str) -> bool:
     return result.returncode == 0
 
 
+def _wake_has_packages(exe: str) -> bool:
+    """هل المكتبات الكبيرة متثبتة على البايثون ده خلاص؟
+
+    بنشوف الفولدر بس، من غير ما نشغّل بايثون: لو المكتبات هناك يبقى ده
+    البايثون اللي بنكمل عليه، وماينفعش ننقلها لنسخة تانية.
+    """
+    try:
+        folder = os.path.join(os.path.dirname(exe), "Lib", "site-packages")
+        return (os.path.isdir(os.path.join(folder, "_sounddevice_data"))
+                and os.path.isdir(os.path.join(folder, "onnxruntime")))
+    except Exception:
+        return False
+
+
 def _wake_python_version(exe: str) -> str:
     try:
         result = subprocess.run(
@@ -1911,9 +1925,13 @@ def _wake_python():
     def score(path):
         low = path.lower()
         store = "windowsapps" in low        # نسخة المتجر: بنفضّلها آخر حاجة
-        # اللي عنده pip الأول (من غيره مفيش تثبيت أصلاً)، وبعدين نسخة
+        # الأهم: البايثون اللي المكتبات متثبتة عنده خلاص مايتغيّرش، عشان
+        # تحديث جاي ما ينقّلش المكتبات على نسخة تانية.
+        has_packages = _wake_has_packages(path)
+        # وبعده اللي عنده pip (من غيره مفيش تثبيت أصلاً)، وبعدين نسخة
         # python.org قبل نسخة المتجر
-        return (0 if _wake_python_has_pip(path) else 1, 1 if store else 0, len(low))
+        return (0 if has_packages else 1,
+                0 if _wake_python_has_pip(path) else 1, 1 if store else 0, len(low))
 
     return [sorted(dict.fromkeys(candidates), key=score)[0]]
 
