@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -48,6 +49,11 @@ CLI_FIRST_INSTRUCTIONS = [
     "Use winget for installing, updating and uninstalling software; if you do not know the package id, run `winget search <name>` first and use the exact id.",
     "Use PowerShell for file, process and system steps that a command handles faster than the GUI.",
     "Click through the interface only when no command does the job, or when the command fails.",
+    "Opening a website means actually opening it in the default browser: run "
+    "`Start-Process '<url>'` (PowerShell) or `start '' <url>`. Never type a URL into whatever "
+    "window happens to be focused, and never report a site as opened because the link was typed.",
+    "After opening a site, check that a browser window really appeared. If none did, say plainly "
+    "that it did not open instead of reporting success.",
 ]
 NO_THINKING = (None, None)
 THINKING = (None, -1)
@@ -72,9 +78,14 @@ RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/mai
 WAKE_DIR = BASE_DIR / "windows-use-wake"
 WAKE_LOG = BASE_DIR / "wake.log"
 WAKE_SCRIPT = "wake_listener.py"
+# البايثون اللي اشتغل عليه الفحص بنجاح بيتحفظ في الملف ده جنب app.py، وبعدها
+# بنستخدمه هو دايمًا عشان أي نسخة جديدة من البرنامج ما تنقّلش المكتبات على
+# بايثون تاني. الملف مش بيتنزّل من جيتهاب ومش بيتكتب من التحديث.
+WAKE_PY_FILE = "wake_python.txt"
 # نداء الاسم: موديل جاهز مجاني من openwakeword، شغال من غير إنترنت.
-WAKE_MODEL = "hey_jarvis"
-WAKE_PHRASE = "Hey Jarvis"
+WAKE_MODEL = "hey_jarvis"             # الإنجليزي: بيشتغل على طول، ملفاته صغيرة
+WAKE_PHRASE_EN = "Hey Jarvis"
+WAKE_PHRASE = "يا اينو"                 # العربي: بيشتغل أول ما موديله يخلص
 # الاستنى بين محاولات التثبيت (ثواني)، وبعد آخر واحدة كل نص ساعة، من غير حد أقصى.
 WAKE_WAITS = (60, 120, 300, 600, 1200)
 WAKE_WAIT_MAX = 1800
@@ -85,10 +96,10 @@ WAKE_FATAL = ("no matching distribution", "could not find a version",
 # ومفيش حاجة بيتحمّلها pip بنفسه: بننزّلها كلها وبعدين نثبّتها من القرص.
 # بايثون 3.12 على ويندوز 64 بت. متغيّرش الملفات دي في تحديث عادي.
 WAKE_WHEELS = (
-    ("sounddevice", "sounddevice-0.5.6-py3-none-any.whl",
-     "https://files.pythonhosted.org/packages/72/1f/62eef605172bddc1017508469a12f75bc7c4194ece35c734f822795f53b1/sounddevice-0.5.6-py3-none-any.whl",
-     32793,
-     "de099612311ad81e55d31ccbd83f43ea6bf4d87b48f9b6ea55a1fbcde0eee4e0", "0.5.6"),
+    ("sounddevice", "sounddevice-0.5.6-py3-none-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/8d/3e/cbc593c31a5f0d817b3fe97e64aa8461bd0f55cb07b67ce1b776296ae336/sounddevice-0.5.6-py3-none-win_amd64.whl",
+     1009630,
+     "7f4162f514f007b0bf25a3ccfed3f1705bc2ec311888a90232729eec4f57a4f4", "0.5.6-win64"),
     ("cffi", "cffi-2.1.1-cp312-cp312-win_amd64.whl",
      "https://files.pythonhosted.org/packages/d9/79/615cc094e2fb508cade7de88d3b4f6c4ec2bab695c97bce9153dc65aadf5/cffi-2.1.1-cp312-cp312-win_amd64.whl",
      185919,
@@ -97,26 +108,34 @@ WAKE_WHEELS = (
      "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
      62600,
      "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e", "3.12"),
-    ("numpy", "numpy-2.5.5-cp312-cp312-win_amd64.whl",
-     "https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl",
-     12580189,
-     "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30", "2.5.5"),
     ("openwakeword", "openwakeword-0.6.0-py3-none-any.whl",
      "https://files.pythonhosted.org/packages/8a/33/dafd6822bebe463a9098951d06a0d88fb4f8c946ce087025bc4fa132e533/openwakeword-0.6.0-py3-none-any.whl",
      60690,
      "6f423a4e3ae9dd0e3cd12b50ff8abf69679f687b4ab349d7c82c021c0e2abc9d", "0.6.0"),
+    ("onnxruntime", "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+     16698767,
+     "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40", "1.32.0"),
     ("flatbuffers", "flatbuffers-26.12.11-py3-none-any.whl",
      "https://files.pythonhosted.org/packages/e6/7f/bcc7654037a71c703a330be75a85a76b0b548c8d0edbfe092a662d268724/flatbuffers-26.12.11-py3-none-any.whl",
      30962,
      "d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3", "26.12.11"),
-    ("packaging", "packaging-26.4-py3-none-any.whl",
-     "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
-     140049,
-     "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2", "26.4"),
     ("protobuf", "protobuf-7.37.1-cp310-abi3-win_amd64.whl",
      "https://files.pythonhosted.org/packages/42/58/ad17a11e101083565f338e9d21aa31bff4a10a81cbfec25f3dc6153bee11/protobuf-7.37.1-cp310-abi3-win_amd64.whl",
      473735,
      "95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8", "7.37.1"),
+    ("numpy", "numpy-2.5.5-cp312-cp312-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl",
+     12580189,
+     "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30", "2.5.5"),
+    ("vosk", "vosk-0.3.45-py3-none-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/vosk-0.3.45-py3-none-win_amd64.whl",
+     13997596,
+     "6994ddc68556c7e5730c3b6f6bad13320e3519b13ce3ed2aa25a86724e7c10ac", "0.3.45"),
+    ("packaging", "packaging-26.4-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+     140049,
+     "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2", "26.4"),
     ("tqdm", "tqdm-4.70.2-py3-none-any.whl",
      "https://files.pythonhosted.org/packages/62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl",
      80326,
@@ -221,11 +240,8 @@ WAKE_WHEELS = (
      "https://files.pythonhosted.org/packages/e9/44/75a9c9421471a6c4805dbf2356f7c181a29c1879239abab1ea2cc8f38b40/sniffio-1.3.1-py3-none-any.whl",
      10235,
      "2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2", "1.3.1"),
-    ("onnxruntime", "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
-     "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
-     16698767,
-     "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40", "1.32.0"),
-)
+    )
+# الموديل الإنجليزي: 3 ملفات صغيرة، وده اللي بيشتغل من أول لحظة.
 WAKE_MODELS = (
     ("melspectrogram", "melspectrogram.onnx",
      "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
@@ -241,7 +257,20 @@ WAKE_MODELS = (
      "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb", "v0.5.1"),
 )
 WAKE_MODEL_FILES = ("melspectrogram.onnx", "embedding_model.onnx", "hey_jarvis_v0.1.onnx")
-WAKE_TOTAL_BYTES = 44280723
+WAKE_TOTAL_BYTES = (sum(item[3] for item in WAKE_WHEELS)
+                    + sum(item[3] for item in WAKE_MODELS))
+
+# العربي بينزل في الخلفية، على مهله، من غير ما يعطّل الإنجليزي.
+ARABIC_WHEEL = ("vosk", "vosk-0.3.45-py3-none-win_amd64.whl",
+                "https://files.pythonhosted.org/packages/c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/vosk-0.3.45-py3-none-win_amd64.whl",
+                13997596,
+                "6994ddc68556c7e5730c3b6f6bad13320e3519b13ce3ed2aa25a86724e7c10ac", "0.3.45")
+ARABIC_MODEL = ("موديل العربي", "vosk-model-small-ar-tn-0.1-linto.zip",
+                "https://alphacephei.com/vosk/models/vosk-model-small-ar-tn-0.1-linto.zip",
+                165703754,
+                "dec314da301a22ceee91a9c7121f469e17f6be9dbb6fce8c3d37739a20d16b38", "0.1")
+ARABIC_DIRS = ("vosk-model-small-ar-tn-0.1-linto",)
+WAKE_MODELS_DIR = WAKE_DIR / "models"
 WAKE_CHUNK = 262144
 UPDATE_FILES = ("app.py", "index.html")
 UPDATE_TIMEOUT = 20
@@ -254,11 +283,8 @@ MISSING_PACKAGE_MSG = (
 
 MISSING_KEY_MSG = (
     "مفتاح Gemini مش متسجل.\n"
-    "الصق مفتاحك في خانة المفاتيح اللي فوق ودوس حفظ المفاتيح، وهتشتغل على طول من غير ما تقفل حاجة.\n"
-    "لو عندك أكتر من مفتاح، حط كل مفتاح في سطر لوحده، والبرنامج هيبدّل لوحده لما واحد يخلص.\n\n"
-    "ولو حبيت طريقة تانية، من PowerShell:\n"
-    "python -m windows_use.cli -p google -m gemini-3.5-flash-lite\n"
-    "وبعدين اكتب: \\key والصق المفتاح."
+    "الصق المفتاح في خانة المفاتيح فوق ودوس حفظ، وهتشتغل على طول.\n"
+    "لو عندك أكتر من مفتاح، كل مفتاح في سطر، والبرنامج هيبدّل لوحده لما واحد يخلص."
 )
 
 CREATE_NO_WINDOW = 0x08000000
@@ -481,8 +507,9 @@ _state = {
     "mode": RUN_MODE,
     "model": RUN_MODEL,
     "wake": {"status": "none", "message": "", "lines": [], "progress": None,
-             "phrase": WAKE_PHRASE},
+             "phrase": WAKE_PHRASE, "follow": False, "timing": None, "python": ""},
     "update": {"message": ""},
+    "wake_python": "",
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
     "run_id": 0,
     "batch_active": False,
@@ -548,10 +575,11 @@ def _key_hint(key: str) -> str:
 
 def _refresh_key_state() -> None:
     keys = _read_keys()
-    setup_error, needs_key = check_setup()
+    setup_error, needs_key, tool_error = check_setup()
     signature = _keys_signature(keys)
     with _lock:
         _state["setup_error"] = setup_error
+        _state["tool_error"] = tool_error
         _state["needs_key"] = needs_key
         _state["key_count"] = len(keys)
         _state["key_hints"] = [_key_hint(key) for key in keys]
@@ -707,30 +735,33 @@ def _make_llm(model: str = MODEL, key: str = "", thinking=NO_THINKING):
 
 
 def check_setup():
-    """بترجع (رسالة عربي أو نص فاضي، محتاج مفتاح؟)."""
+    """بترجع (خطأ يمنع الشغل، محتاج مفتاح؟، تحذير مش بيمنع).
+
+    غياب أداة windows-use مش بيمنع الصفحة: الأوامر السريعة زي "افتح تيك توك"
+    بتشتغل من غيرها، فبنحذّره بس. المفتاح هو اللي بيمنع فعلاً.
+    """
     try:
         if importlib.util.find_spec("windows_use") is None:
-            return MISSING_PACKAGE_MSG, False
+            return "", False, MISSING_PACKAGE_MSG
     except Exception:
-        return MISSING_PACKAGE_MSG, False
+        return "", False, MISSING_PACKAGE_MSG
 
     try:
         from windows_use.cli.setup import create_llm
     except Exception as exc:
-        return (
-            "في جزء من أداة windows-use مش راضي يتحمل على الجهاز، فالصفحة مش قادرة تشغلها.\n"
-            "ده مش من مفتاحك ولا من إعداداتك، دي حاجة في الأداة نفسها.\n"
-            "ابعت السطر اللي تحت (تفاصيل تقنية) وأنا أظبطها.\n\n"
-            "تفاصيل تقنية: %s: %s" % (type(exc).__name__, exc)
-        ), False
+        log("windows_use import failed: %s: %s" % (type(exc).__name__, exc))
+        return "", False, (
+            "في جزء من أداة windows-use مش راضي يتحمل على الجهاز. "
+            "الأوامر البسيطة شغالة، والطلبات اللي محتاجة الموديل لأ."
+        )
 
     try:
         _apply_key()
         _make_llm()
     except Exception as exc:
-        return MISSING_KEY_MSG + "\n\nتفاصيل تقنية: %s: %s" % (type(exc).__name__, exc), True
+        return MISSING_KEY_MSG, True, ""
 
-    return "", False
+    return "", False, ""
 
 
 def snapshot() -> dict:
@@ -753,6 +784,21 @@ def snapshot() -> dict:
 
 
 _batch_stop = threading.Event()
+# فحص المكتبات والمفتاح بيشتغل في الخلفية بعد ما الصفحة تفتح، والعلامة دي
+# بتخلّي الصفحة تعرف إنه لسه شغال (بتظهر "بجهّز…").
+_setup_done = threading.Event()
+
+
+def _prepare_setup() -> None:
+    """فحص المكتبات والمفتاح، في الخلفية، من غير ما يعطّل فتح الصفحة."""
+    try:
+        _refresh_key_state()
+    except Exception as exc:                       # noqa: BLE001
+        log("setup check failed: %s: %s" % (type(exc).__name__, exc))
+    finally:
+        with _lock:
+            _state["preparing"] = False
+        _setup_done.set()
 
 
 def _parse_batch(text: str):
@@ -793,11 +839,13 @@ def _run_batch(tasks) -> None:
         if _batch_stop.is_set():
             break
         with _lock:
+            _cancel["event"].clear()
+            gen = _cancel["gen"]
             _state.update(status="running", task=task, started_at=time.time(),
                           finished_at=None, answer="", error="", detail="",
                           batch_index=index)
         log("batch task %d/%d: %s" % (index, total, task[:120].replace("\n", " ")))
-        _run_task(task, RUN_MODE, RUN_MODEL, THINKING)
+        _run_task(task, RUN_MODE, RUN_MODEL, THINKING, gen)
         with _lock:
             failed = _state["status"] == "error"
             error = _state.get("error") or ""
@@ -811,6 +859,97 @@ def _run_batch(tasks) -> None:
     log("batch finished after %d/%d tasks%s" % (done, total, " (stopped)" if stopped else ""))
 
 
+VOICE_PROMPT = (
+    "التسجيل ده من مايك، وبيبدأ بكلمة التنبيه «{phrase}». "
+    "اكتب اللي بعدها بس: طلب المستخدم زي ما قاله بالحرف، بالمصري، "
+    "في سطر واحد، من غير شرح ومن غير علامات ترقيم زايدة. "
+    "لو اللي بعد كلمة التنبيه مش كلام مفهوم اكتب كلمة واحدة: فاضي"
+)
+
+
+def _transcribe(audio: bytes) -> str:
+    """بيحوّل التسجيل لنص بالمصري بموديل Gemini. بيرجع '' لو مفهمش."""
+    keys = _read_keys()
+    if not keys:
+        return ""
+    for key in keys:
+        for model in _model_chain(RUN_MODEL):
+            try:
+                from google import genai
+                from google.genai import types
+
+                client = genai.Client(api_key=key)
+                response = client.models.generate_content(
+                    model=model,
+                    contents=[types.Part.from_bytes(data=audio, mime_type="audio/wav"),
+                              VOICE_PROMPT.replace("{phrase}", WAKE_PHRASE)])
+                text = (getattr(response, "text", "") or "").strip()
+            except Exception as exc:
+                detail = "%s: %s" % (type(exc).__name__, exc)
+                log("voice transcription failed on %s (%s)" % (model, detail[:160]))
+                if _is_quota_error(detail) or _is_model_error(detail):
+                    continue
+                return ""
+            text = " ".join(text.split())
+            if text.strip(" .،") in ("فاضي", "فاضيه", ""):
+                return ""
+            return text
+    return ""
+
+
+def _run_voice(audio: bytes, vosk_text: str, gen=None) -> None:
+    """التسجيل: تجربة سريعة على نص الموديل الصغير، وبعدها موديل أكبر."""
+    if gen is None:
+        gen = _cancel["gen"]
+    heard = (vosk_text or "").strip()
+    if heard:
+        fast_answer = _fast_command(heard)
+        if fast_answer is not None:
+            log("voice fast path: %r -> %s" % (heard[:80], fast_answer[:120]))
+            _finish_run(fast_answer, "", "", gen, heard)
+            return
+    with _lock:
+        _state["slow"] = "بحوّل اللي قلته لنص…"
+    text = _transcribe(audio)
+    with _lock:
+        _state["slow"] = ""
+    if not text:
+        # لو الموديل الكبير مش راضي يشتغل، بنكمل بنص الموديل الصغير بدل ما
+        # نقول مسمعتش حاجة.
+        if heard:
+            log("voice: transcription failed, using the small model text")
+            _run_task(heard, RUN_MODE, RUN_MODEL, THINKING, gen, heard=heard)
+            return
+        _finish_run("مسمعتش كلام واضح، جرّب تاني.", "", "", gen, heard)
+        return
+    log("voice heard: %s" % text[:160])
+    _run_task(text, RUN_MODE, RUN_MODEL, THINKING, gen, heard=text)
+
+
+def start_voice(audio: bytes, vosk_text: str = "") -> bool:
+    """بتستقبل تسجيل من المستمع وتبدأ مهمة منه. False لو فيه حاجة شغالة."""
+    with _lock:
+        if _state["status"] == "running" or _state["batch_active"]:
+            return False
+        _cancel["event"].clear()
+        gen = _cancel["gen"]
+        _state.update(
+            status="running",
+            task=(vosk_text or "🎤").strip() or "🎤",
+            mode=RUN_MODE,
+            model=RUN_MODEL,
+            started_at=time.time(),
+            finished_at=None,
+            answer="",
+            error="",
+            detail="",
+            heard="",
+        )
+    log("voice task started: %s" % (vosk_text or "")[:120])
+    threading.Thread(target=_run_voice, args=(audio, vosk_text, gen), daemon=True).start()
+    return True
+
+
 def start_task(task: str, level: str = "") -> bool:
     """بتبدأ مهمة واحدة. البارامتر level متساب بس عشان الصفحات القديمة اللي
     لسه بتبعته، ومش بيغيّر حاجة: الإعداد ثابت لكل المهام."""
@@ -818,6 +957,8 @@ def start_task(task: str, level: str = "") -> bool:
     with _lock:
         if _state["status"] == "running" or _state["batch_active"]:
             return False
+        _cancel["event"].clear()
+        gen = _cancel["gen"]
         _state.update(
             status="running",
             task=task,
@@ -830,7 +971,7 @@ def start_task(task: str, level: str = "") -> bool:
             detail="",
         )
     log("task started (%s/%s): %s" % (mode, model, task[:120].replace("\n", " ")))
-    threading.Thread(target=_run_task, args=(task, mode, model, thinking),
+    threading.Thread(target=_run_task, args=(task, mode, model, thinking, gen),
                      daemon=True).start()
     return True
 
@@ -846,9 +987,8 @@ def _is_model_error(message: str) -> bool:
 
 
 QUOTA_RAW = (
-    "خلصت حصة النهارده على الموديلات المتاحة.\n"
-    "الحساب المجاني ليه 20 طلب في اليوم لكل موديل، والحصة بترجع %s.\n"
-    "لو مستعجل: استنى بكرة، أو فعّل الدفع على مفتاحك من Google AI Studio عشان تشيل الحد."
+    "خلصت حصة النهارده على الموديلات المتاحة، وبترجع %s.\n"
+    "لو مستعجل: فعّل الدفع على مفتاحك من Google AI Studio، أو حط مفتاح تاني."
 )
 
 
@@ -1016,7 +1156,528 @@ def _rotate(task: str, mode: str, model: str, thinking=NO_THINKING):
     return "", last_error, "", same_project
 
 
-def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
+# ------------------------------------------------ أوامر سريعة (من غير موديل خالص)
+# الأوامر اللي تحت بتتنفذ في البرنامج نفسه في أقل من ثانية: مفيش نداء للموديل،
+# ومفيش لوب، ومفيش سكرين شوت. أي كلام مش موجود هنا بيكمل للموديل زي الأول.
+#
+# عايز تضيف موقع أو برنامج؟ زوّد سطر في FAST_SITES أو FAST_APPS بنفس الشكل:
+#   ("الاسم اللي بتقوله", "الاسم اللي هيظهر في الرد", "الموقع أو أمر التشغيل")
+# والاسم بيتطابق حتى لو فيه "ال" أو اختلاف في الهمزة والتاء المربوطة.
+FAST_SITES = (
+    ("تيك توك", "تيك توك", "https://www.tiktok.com/"),
+    ("تيكتوك", "تيك توك", "https://www.tiktok.com/"),
+    ("يوتيوب", "يوتيوب", "https://www.youtube.com/"),
+    ("يوتيوب", "يوتيوب", "https://www.youtube.com/"),
+    ("جوجل", "جوجل", "https://www.google.com/"),
+    ("فيسبوك", "فيسبوك", "https://www.facebook.com/"),
+    ("انستجرام", "إنستجرام", "https://www.instagram.com/"),
+    ("انستقرام", "إنستجرام", "https://www.instagram.com/"),
+    ("واتساب", "واتساب ويب", "https://web.whatsapp.com/"),
+    ("تويتر", "تويتر", "https://x.com/"),
+    ("جيميل", "جيميل", "https://mail.google.com/"),
+    ("خرايط", "جوجل ماب", "https://maps.google.com/"),
+    ("ماب", "جوجل ماب", "https://maps.google.com/"),
+    ("جيت هاب", "جيت هاب", "https://github.com/"),
+    ("جيمناي", "جيمناي", "https://gemini.google.com/"),
+    ("شات جي بي تي", "شات جي بي تي", "https://chat.openai.com/"),
+)
+FAST_APPS = (
+    ("نوت باد", "المفكرة", "notepad", "notepad.exe"),
+    ("المفكره", "المفكرة", "notepad", "notepad.exe"),
+    ("الاله الحاسبه", "الآلة الحاسبة", "calc", "CalculatorApp.exe"),
+    ("الحاسبه", "الآلة الحاسبة", "calc", "CalculatorApp.exe"),
+    ("الرسام", "الرسام", "mspaint", "mspaint.exe"),
+    ("مستكشف الملفات", "مستكشف الملفات", "explorer", "explorer.exe"),
+    ("الملفات", "مستكشف الملفات", "explorer", "explorer.exe"),
+    ("الاعدادات", "الإعدادات", "ms-settings:", ""),
+    ("تاسك مانجر", "التاسك مانجر", "taskmgr", "Taskmgr.exe"),
+    ("الطرفيه", "الطرفية", "cmd", "cmd.exe"),
+    ("موجه الاوامر", "الطرفية", "cmd", "cmd.exe"),
+)
+# أسماء النوافذ اللي المتصفحات بتستخدمها، عشان نتأكد إن المتصفح فتح فعلًا.
+FAST_BROWSER_CLASSES = ("Chrome_WidgetWin_1", "MozillaWindowClass", "ApplicationFrameWindow")
+
+
+def _fast_norm(text: str) -> str:
+    """توحيد بسيط للعربي: همزات وتاء مربوطة وياء، وشيل التشكيل."""
+    text = (text or "").strip().lower()
+    for old, new in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي"),
+                     ("ـ", ""), ("\u064b", ""), ("\u064c", ""), ("\u064d", ""),
+                     ("\u064e", ""), ("\u064f", ""), ("\u0650", ""), ("\u0651", ""),
+                     ("\u0652", "")):
+        text = text.replace(old, new)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _fast_browser_windows() -> int:
+    """عدد نوافذ المتصفح المفتوحة دلوقتي (صفر لو مش عارفين أو مش ويندوز)."""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        found = [0]
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+        def visit(hwnd, _param):
+            if user32.IsWindowVisible(hwnd):
+                buffer = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, buffer, 256)
+                if buffer.value in FAST_BROWSER_CLASSES:
+                    found[0] += 1
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(visit), 0)
+        return found[0]
+    except Exception:
+        return 0
+
+
+def _fast_open_site(url: str, name: str) -> str:
+    """بتفتح الموقع في المتصفح الافتراضي، وبتتأكد إن نافذة متصفح ظهرت فعلًا."""
+    before = _fast_browser_windows()
+    try:
+        if os.name == "nt":
+            os.startfile(url)                       # بيفتح المتصفح الافتراضي
+        else:
+            return "فتح المواقع بيشتغل على ويندوز بس."
+    except Exception as exc:
+        return "مقدرتش أفتح المتصفح (%s)." % type(exc).__name__
+    deadline = time.time() + 4.0
+    while time.time() < deadline:
+        if _fast_browser_windows() > before:
+            return "فتحت %s في المتصفح." % name
+        time.sleep(0.2)
+    if _fast_browser_windows() > 0:
+        return "فتحت %s في المتصفح اللي مفتوح." % name
+    return "طلبت فتح %s، بس مفيش نافذة متصفح ظهرت. جرّب تفتح المتصفح بنفسك مرة." % name
+
+
+def _fast_open_app(target: str, name: str) -> str:
+    """بتشغّل برنامج."""
+    try:
+        if os.name == "nt":
+            os.startfile(target)
+        else:
+            return "تشغيل البرامج بيشتغل على ويندوز بس."
+        return "فتحت %s." % name
+    except Exception as exc:
+        return "مقدرتش أفتح %s (%s)." % (name, type(exc).__name__)
+
+
+def _fast_close_app(process: str, name: str) -> str:
+    """بتقفل برنامج مفتوح."""
+    if os.name != "nt" or not process:
+        return "قفل البرامج بيشتغل على ويندوز بس."
+    try:
+        result = subprocess.run(["taskkill", "/IM", process, "/F"],
+                                capture_output=True, timeout=15,
+                                creationflags=CREATE_NO_WINDOW)
+    except Exception as exc:
+        return "مقدرتش أقفل %s (%s)." % (name, type(exc).__name__)
+    if result.returncode == 0:
+        return "قفلت %s." % name
+    return "%s مش شغال أصلاً." % name
+
+
+FAST_VOLUME_KEYS = {"up": 0xAF, "down": 0xAE, "mute": 0xAD}
+
+
+def _fast_volume(which: str, steps: int = 1) -> str:
+    """بتظبط الصوت بمفاتيح الصوت بتاعت ويندوز نفسها."""
+    if os.name != "nt":
+        return "الصوت بيشتغل على ويندوز بس."
+    try:
+        import ctypes
+
+        code = FAST_VOLUME_KEYS[which]
+        for _ in range(max(1, steps)):
+            ctypes.windll.user32.keybd_event(code, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(code, 0, 2, 0)
+    except Exception as exc:
+        return "مقدرتش أظبط الصوت (%s)." % type(exc).__name__
+    return {"up": "عليت الصوت.", "down": "وطيت الصوت.",
+            "mute": "كتمت الصوت."}.get(which, "ظبطت الصوت.")
+
+
+def _fast_find(table, text: str):
+    """بترجع أول سطر في الجدول اسمه موجود في الكلام."""
+    for row in table:
+        if _fast_norm(row[0]) and _fast_norm(row[0]) in text:
+            return row
+    return None
+
+
+def _fast_command(text: str):
+    """بترجع رد جاهز لو الأمر من الأوامر المعروفة، أو None لو لازم الموديل.
+
+    الأنواع اللي بتتعرف هنا: فتح موقع، فتح برنامج، قفل برنامج، والصوت.
+    """
+    norm = _fast_norm(text)
+    if not norm:
+        return None
+
+    # 1) قفل برنامج
+    if any(word in norm for word in ("اقفل", "قفل", "سكر")):
+        row = _fast_find(FAST_APPS, norm)
+        if row:
+            return _fast_close_app(row[3], row[1])
+
+    # 2) فتح موقع أو برنامج (قبل الصوت، عشان "افتح يوتيوب وشغل حاجة صوت"
+    #    تفتح يوتيوب مش تعلّي الصوت)
+    if "افتح" in norm or "فتح" in norm or "شغل" in norm:
+        row = _fast_find(FAST_SITES, norm)
+        if row:
+            return _fast_open_site(row[2], row[1])
+        row = _fast_find(FAST_APPS, norm)
+        if row:
+            return _fast_open_app(row[2], row[1])
+        link = re.search(r"((?:https?://)?[a-z0-9-]+\.[a-z]{2,}(?:/[^\s]*)?)", norm)
+        if link and "." in link.group(1):
+            url = link.group(1)
+            if not url.startswith("http"):
+                url = "https://" + url
+            return _fast_open_site(url, link.group(1))
+
+    # 3) الصوت: ارفع/وطّي/اكتم
+    if "صوت" in norm or any(word in norm for word in ("اكتم", "mute")):
+        if any(word in norm for word in ("اكتم", "كتم", "mute")):
+            return _fast_volume("mute")
+        if any(word in norm for word in ("ارفع", "علي", "زود", "كبر")):
+            return _fast_volume("up", 10)
+        if any(word in norm for word in ("وطي", "قلل", "نزل", "صغر")):
+            return _fast_volume("down", 10)
+        if norm in ("الصوت", "صوت", "رجع الصوت"):
+            return _fast_volume("up", 2)
+
+    return None
+
+
+ARABIC = re.compile(r"[\u0600-\u06ff]")
+
+
+def _plain_error(message: str, detail: str = ""):
+    """بترجع (رسالة عربي قصيرة للمستخدم، التفاصيل التقنية).
+
+    أي خطأ جاي من المكتبات أو من الشبكة بيتحوّل لجملة واحدة مفيدة، والنص
+    التقني بيتخزن في "تفاصيل تقنية" اللي بتتفتح بالزرار، مش في وشه.
+    """
+    text = (message or "").strip()
+    if not text:
+        return "", detail
+    low = text.lower()
+    ours = any(text.startswith(known) for known in (MISSING_KEY_MSG, MISSING_PACKAGE_MSG))
+    if ours or (ARABIC.search(text) and len(text) <= 600
+                and not text.lower().startswith(("modulenotfound", "importerror"))):
+        # رسالة من عندنا أصلاً: بنسيبها زي ما هي
+        return text, detail
+    if _is_quota_error(text):
+        return _quota_message(text), detail or text
+    if any(hint in low for hint in ("api key", "api_key", "unauthenticated", "permission_denied",
+                                    "invalid argument", "401", "403")):
+        return "المفتاح مش مقبول. اتأكد إنه صح من الصفحة وجرب تاني.", detail or text
+    if any(hint in low for hint in ("getaddrinfo", "name resolution", "connection", "network",
+                                    "timed out", "timeout", "ssl", "proxy", "unreachable")):
+        return "مفيش نت أو الاتصال قطع. اتأكد من الإنترنت وجرب تاني.", detail or text
+    if any(hint in low for hint in ("windows_use", "windows-use", "no module named")):
+        return ("الطلب ده محتاج جزء من البرنامج مش متثبت على الجهاز. "
+                "الأوامر البسيطة زي «افتح تيك توك» شغالة عادي."), detail or text
+    if any(hint in low for hint in ("404", "not found", "model")):
+        return "الموديل مش متاح على مفتاحك دلوقتي. جرب تاني بعد شوية.", detail or text
+    return ("حصلت مشكلة ومقدرتش أنفّذ الطلب. جرّب تاني، ولو اتكررت ابعتلي "
+            "«تفاصيل تقنية» اللي تحت."), detail or text
+
+
+def _record_run(status: str, answer: str, error: str, detail: str, heard: str = "") -> None:
+    """بتكتب نتيجة مهمة في الحالة وتضيف كارت في الصفحة."""
+    finished_at = time.time()
+    log("task finished: status=%s error=%s in %d ms"
+        % ("error" if error else "done", (error or "")[:200],
+           max(0.0, finished_at - (_state.get("started_at") or finished_at)) * 1000.0))
+    with _lock:
+        global _run_seq
+        _run_seq += 1
+        started_at = _state.get("started_at") or finished_at
+        _state["status"] = status
+        _state["answer"] = answer
+        _state["error"] = error
+        _state["detail"] = detail
+        _state["finished_at"] = finished_at
+        _state["heard"] = heard or ""
+        _state["run_id"] = _run_seq
+        _state["task_ms"] = int(max(0.0, finished_at - started_at) * 1000.0)
+        runs = _state.setdefault("runs", [])
+        runs.append({
+            "id": _run_seq,
+            "task": _state.get("task") or "",
+            "answer": answer,
+            "error": error,
+            "detail": detail,
+            "heard": heard or "",
+            "elapsed": int(finished_at - started_at),
+        })
+        del runs[:-MAX_RUNS]
+
+
+def _finish_run(answer: str, error: str, detail: str, gen=None, heard: str = "") -> None:
+    """بتقفل المهمة: بتسجّل النتيجة والوقت وتحدّث الصفحة.
+
+    gen رقم الإلغاء اللي كان وقت بداية الشغل: لو المستخدم لغى في النص، الرقم
+    بيتغير والنتيجة دي بتترمي، عشان مهمة ملغية ماتكتبش "تم" بعدين.
+    """
+    if gen is not None and gen != _cancel["gen"]:
+        log("dropped the result of a cancelled run")
+        return
+    if error:
+        error, detail = _plain_error(error, detail)
+    with _lock:
+        _state["slow"] = ""       # علامة "هتاخد وقت" بتتشال مع نهاية المهمة
+    finished_at = time.time()
+    log("task finished: status=%s error=%s in %d ms"
+        % ("error" if error else "done", (error or "")[:200],
+           max(0.0, finished_at - (_state.get("started_at") or finished_at)) * 1000.0))
+    _record_run("error" if error else "done", answer, error, detail, heard)
+
+
+def cancel_task() -> bool:
+    """زرار "إلغاء المهمة": بتوقف الشغل الحقيقي وترجّع الصفحة جاهزة.
+
+    بترجع False لو مفيش حاجة شغالة أصلًا.
+    """
+    with _lock:
+        busy = _state["status"] == "running" or _state.get("batch_active")
+    if not busy:
+        return False
+    _cancel["gen"] += 1
+    _cancel["event"].set()      # الأمر الشغال بيتقتل هو وكل اللي طالع منه
+    _batch_stop.set()           # والباقي من القائمة مايتنفذش
+    log("cancel requested (gen=%d)" % _cancel["gen"])
+    with _lock:
+        _state["slow"] = ""
+    _record_run("done", "اتلغت المهمة", "", "")
+    return True
+
+
+def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING, gen=None,
+              heard: str = "") -> None:
+    """بتنفّذ المهمة: الأوامر المعروفة بتتنفذ على طول، والباقي بيروح للموديل."""
+    if gen is None:
+        gen = _cancel["gen"]
+    fast_answer = _fast_command(task)
+    if fast_answer is not None:
+        log("fast path: %r -> %s" % (task[:80], fast_answer[:120]))
+        _finish_run(fast_answer, "", "", gen, heard)
+        return
+    planned, needs_loop, plan_error = _run_planned(task)
+    if planned is _CANCELLED:
+        log("planned command cancelled before it finished")
+        return
+    if planned is not None:
+        _finish_run(planned, "", "", gen, heard)
+        return
+    if plan_error and ARABIC.search(plan_error):
+        # رسالة من عندنا (مفيش مفتاح مثلًا): نقولها زي ما هي بدل ما نجرب لوب
+        _finish_run("", plan_error, "", gen, heard)
+        return
+    if needs_loop:
+        with _lock:
+            _state["slow"] = ("المهمة دي محتاجة خطوات كتير، فهتاخد وقت أطول من العادة.")
+    else:
+        log("planner fell back to the tool loop: %s" % (plan_error or "")[:200])
+    answer, error, detail = _run_model_task(task, mode, model, thinking)
+    with _lock:
+        _state["slow"] = ""
+    _finish_run(answer, error, detail, gen, heard)
+
+
+# --------------------------------------- الموديل مرة واحدة: بيطلع الأمر وننفذه
+# الموديل مش بيدير الجهاز هنا: بنسأله سؤال واحد، بيرجّع سطر أمر واحد في cmd،
+# وإحنا بننفذه على طول ونعرض النتيجة. لو الطلب محتاج خطوات كتير أو يشوف الشاشة
+# بيرجّع MULTI، وساعتها بس بنروح للأداة القديمة (لوب)، وبنقول في الكارت إن
+# المهمة دي هتاخد وقت.
+PLAN_PROMPT = (
+    "بتخوّل طلب المستخدم لأمر واحد على ويندوز 11. الطلب: {task}\n\n"
+    "قواعد:\n"
+    "- الأمر بيتنفذ في cmd بحساب المستخدم العادي، مش أدمن.\n"
+    "- سطر واحد بس فيه الأمر نفسه، من غير شرح ومن غير ``` ومن غير كلمة (الأمر).\n"
+    "- ماتخترعش مسارات: استخدم %USERPROFILE% أو المسار اللي في الطلب.\n"
+    "- لفتح موقع: start \"\" \"https://example.com\"\n"
+    "- لو محتاج أكتر من خطوة، أو محتاج حد يشوف الشاشة أو يكتب في برنامج، "
+    "أو الطلب مش واضح، اكتب كلمة واحدة: MULTI\n"
+    "متكتبش أي حاجة تانية."
+)
+
+# بادئات بيلفّها الموديل حوالين الأمر أحيانًا، وبنشيلها قبل التنفيذ.
+PLAN_PREFIXES = ("الأمر:", "الامر:", "الأمر هو:", "cmd:", "command:", "shell:",
+                 "powershell:", ">")
+
+
+def _plan_clean(line: str) -> str:
+    """بتشيل الزيادة اللي حوالين الأمر: بادئة، علامات اقتباس، أو ``` ."""
+    text = (line or "").strip()
+    text = text.strip("`").strip()
+    for prefix in PLAN_PREFIXES:
+        if text.lower().startswith(prefix.lower()):
+            text = text[len(prefix):].strip()
+    if text.startswith('"') and text.endswith('"') and len(text) > 2:
+        text = text[1:-1].strip()
+    return text
+
+
+# أوامر PowerShell مش هتشتغل في cmd، فبنعرفها ونشغّلها في PowerShell.
+POWERSHELL_HINTS = ("start-process", "get-", "set-", "new-", "remove-", "stop-process",
+                    "invoke-", "select-", "where-object", "$env:", "powershell")
+
+
+def _command_shell(command: str):
+    low = (command or "").lower()
+    if any(hint in low for hint in POWERSHELL_HINTS):
+        return ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+    return ["cmd", "/c", command]
+
+# أوامر بتضيّع الجهاز: مش بننفذها حتى لو الموديل طلبها.
+PLAN_BLOCKED = ("format ", "format.com", "diskpart", "bcdedit", "vssadmin",
+                "del /s /q c:", "del /s /q %systemroot%", "rd /s /q c:",
+                "rmdir /s /q c:", "cipher /w", "reg delete hklm\\sam")
+
+
+def _plan_command(task: str):
+    """نداء موديل واحد. بترجع (الأمر، احتاج خطوات كتير، رسالة الخطأ)."""
+    keys = _read_keys()
+    if not keys:
+        return "", False, MISSING_KEY_MSG
+    last_error = ""
+    for key in keys:
+        for model in _model_chain(RUN_MODEL):
+            try:
+                from google import genai
+
+                client = genai.Client(api_key=key)
+                response = client.models.generate_content(
+                    model=model, contents=PLAN_PROMPT.replace("{task}", task))
+                text = (getattr(response, "text", "") or "").strip()
+            except Exception as exc:
+                last_error = "%s: %s" % (type(exc).__name__, exc)
+                log("planner failed on %s (%s)" % (model, last_error[:160]))
+                if _is_quota_error(last_error) or _is_model_error(last_error):
+                    continue
+                return "", False, last_error
+            line = ""
+            for candidate in text.splitlines():
+                candidate = _plan_clean(candidate)
+                if candidate:
+                    line = candidate
+                    break
+            if not line:
+                return "", False, "الموديل رجع رد فاضي."
+            if "multi" in line.lower()[:40]:
+                return "", True, ""
+            return line, False, ""
+    return "", False, last_error or "مفيش موديل رد."
+
+
+def _plan_is_blocked(command: str) -> bool:
+    lowered = " " + (command or "").lower().replace("  ", " ") + " "
+    return any(piece in lowered for piece in PLAN_BLOCKED)
+
+
+# زرار "إلغاء المهمة": علامة بتتفتح لما المستخدم يلغي، ورقم بيزيد مع كل إلغاء
+# عشان أي نتيجة تيجي بعد كده من شغل قديم تترمي بدل ما تكتب "تم".
+_cancel = {"gen": 0, "event": threading.Event()}
+
+
+def _kill_tree(process) -> None:
+    """بنقتل العملية وكل اللي طالع منها."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                           capture_output=True, timeout=20,
+                           creationflags=CREATE_NO_WINDOW)
+        else:
+            # على لينكس/ماك بنقتل المجموعة كلها، عشان اللي طالع من الأمر يموت كمان
+            try:
+                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+            except Exception:
+                process.terminate()
+    except Exception:
+        pass
+    try:
+        process.wait(timeout=5)
+    except Exception:
+        pass
+
+
+def _run_command(command: str, timeout: float = 90.0):
+    """بينفذ أمر واحد في cmd ويرجّع (نجح، الخرج).
+
+    بيتنفذ في عملية لوحدها عشان زرار الإلغاء يقدر يقتلها هي وكل اللي طالع منها.
+    """
+    try:
+        process = subprocess.Popen(_command_shell(command), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE,
+                                   creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+                                   start_new_session=os.name != "nt")
+    except Exception as exc:
+        return False, "مقدرتش أنفذ الأمر (%s)." % type(exc).__name__
+    deadline = time.time() + timeout
+    while True:
+        if _cancel["event"].is_set():
+            _kill_tree(process)
+            return None, "اتلغت"
+        try:
+            out, err = process.communicate(timeout=0.25)
+            break
+        except subprocess.TimeoutExpired:
+            if time.time() > deadline:
+                _kill_tree(process)
+                return False, "الأمر خد وقت أطول من المسموح، وقفته."
+    text = ((out or b"").decode("utf-8", "replace").strip()
+            + ("\n" + (err or b"").decode("utf-8", "replace").strip() if err else "")).strip()
+    return process.returncode == 0, text.strip()
+
+
+def _shorten(text: str, limit: int = 700) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…"
+
+
+# علامة إن الأمر اتلغى في النص، عشان _run_task تعرف تسيب الحالة زي ما زرار
+# الإلغاء كتبها بدل ما تكتب نتيجة.
+_CANCELLED = object()
+
+
+def _run_planned(task: str):
+    """(الرد، محتاج لوب، الخطأ): بنحاول أمر واحد قبل أي حاجة تانية."""
+    command, needs_loop, error = _plan_command(task)
+    if needs_loop:
+        return None, True, ""
+    if error or not command:
+        return None, False, error or "مش قادر أحدد الأمر."
+    if _plan_is_blocked(command):
+        return "الأمر اللي طلع خطر على الجهاز، فمش هنفذه: %s" % _shorten(command, 160), False, ""
+    started = time.time()
+    ok, output = _run_command(command)
+    if ok is None:                     # المستخدم لغى وهو شغال
+        return _CANCELLED, False, ""
+    took = max(0.0, time.time() - started)
+    log("planned command (%s, %.1fs): %s" % ("ok" if ok else "failed", took, command[:160]))
+    head = "نفّذت: %s" % _shorten(command, 200)
+    if output:
+        head += "\n\n" + _shorten(output)
+    if not ok:
+        head = "الأمر ما نجحش: %s\n\n%s" % (_shorten(command, 200), _shorten(output, 500))
+    return head, False, ""
+
+
+def _run_model_task(task: str, mode: str, model: str, thinking=NO_THINKING):
+    """الطريق القديم: الموديل والأداة. بترجع (الرد، الخطأ، التفاصيل)."""
+    # لو حد كتب مهمة في أول ثانية قبل ما فحص المكتبات يخلص، بنستناه شوية
+    if not _setup_done.wait(20):
+        log("setup check is still running, going ahead with the task")
     answer = ""
     error = ""
     detail = ""
@@ -1044,36 +1705,70 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
 
     if note and answer:
         answer = note + "\n\n" + answer
-
-    log("task finished: status=%s error=%s" % ("error" if error else "done", (error or "")[:200]))
-    finished_at = time.time()
-    with _lock:
-        global _run_seq
-        _run_seq += 1
-        started_at = _state.get("started_at") or finished_at
-        _state["status"] = "error" if error else "done"
-        _state["answer"] = answer
-        _state["error"] = error
-        _state["detail"] = detail
-        _state["finished_at"] = finished_at
-        _state["run_id"] = _run_seq
-        runs = _state.setdefault("runs", [])
-        runs.append({
-            "id": _run_seq,
-            "task": _state.get("task") or "",
-            "answer": answer,
-            "error": error,
-            "detail": detail,
-            "elapsed": int(finished_at - started_at),
-        })
-        del runs[:-MAX_RUNS]
+    return answer, error, detail
 
 
 # --------------------------------------------------------------- الاستماع
 _wake_cancel = threading.Event()
 _wake_process = {}
+# كل تشغيل للاستماع بياخد رقم جديد. المشرف القديم بيموت لما الرقم يتغير،
+# عشان إيقاف ثم تشغيل مايسيبش اتنين مشرفين شغالين في نفس الوقت.
+_wake_gen = {"value": 0, "paused": False}
+
+
+def _wake_alive(gen: int) -> bool:
+    """المشرف ده لسه هو المسؤول؟ (ولا اتوقف أو اتبدل بتشغيل جديد)"""
+    return not _wake_cancel.is_set() and _wake_gen["value"] == gen
 _wake_ready = {"ok": False}
 _server_port = {"port": PORT}
+
+
+# --------------------------------------------------------- منع النوم
+# طول ما البرنامج بيسمع، الجهاز مش بينام: من غير إعدادات ولا حاجة تتظبط
+# بإيدك. أول ما تقف الاستماع أو تقفل البرنامج، بنسيب الجهاز يرجع لطبيعته.
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
+
+_awake_flag = threading.Event()
+_awake_thread = {}
+
+
+def _awake_call(flags: int) -> None:
+    """SetThreadExecutionState على ويندوز. لو فشلت أو إحنا مش على ويندوز،
+    بنكمل عادي من غير أي كلام: ده مش حاجة توقف الاستماع."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:
+        pass
+
+
+def _awake_worker() -> None:
+    """خيط بيعيش طول ما إحنا عايزين الجهاز صاحي. الطلب في ويندوز مربوط
+    بالخيط اللي طلبه، فبنطلبه من خيط عايش ومش بينام، وبنكرره كل شوية."""
+    while _awake_flag.is_set():
+        _awake_call(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+        if _awake_flag.wait(30):
+            break
+    _awake_call(ES_CONTINUOUS)
+
+
+def _awake_on() -> None:
+    if os.name != "nt" or _awake_flag.is_set():
+        return
+    _awake_flag.set()
+    thread = _awake_thread.get("t")
+    if thread is None or not thread.is_alive():
+        thread = threading.Thread(target=_awake_worker, daemon=True, name="keep-awake")
+        _awake_thread["t"] = thread
+        thread.start()
+
+
+def _awake_off() -> None:
+    _awake_flag.clear()
 
 
 def _wake_say(line: str) -> None:
@@ -1111,10 +1806,12 @@ WAKE_LISTENER_SOURCE = r'''#!/usr/bin/env python3
 """
 
 import argparse
+import collections
 import io
 import json
 import os
 import sys
+import time
 import types
 import urllib.error
 import urllib.request
@@ -1135,16 +1832,17 @@ _fix_stdio()
 
 SAMPLE_RATE = 16000
 FRAME_SECONDS = 0.08
+FOLLOWUP_SECONDS = 10.0      # نافذة المتابعة: تقدر تكمل كلامك من غير الاسم
+BUSY_WAIT_SECONDS = 40.0     # لو البرنامج لسه بينفّذ، نستنى الطلب يخلص
 FRAME = int(SAMPLE_RATE * FRAME_SECONDS)
 WAKE_THRESHOLD = 0.5
 SILENCE_SECONDS = 1.2
 MAX_SECONDS = 12.0
 MIN_SECONDS = 0.6
 
-PROMPT = (
-    "اكتب الكلام اللي في التسجيل زي ما هو، بالعربي المصري، من غير أي شرح "
-    "ومن غير علامات. لو مفيش كلام مفهوم اكتب كلمة واحدة: فاضي"
-)
+# مدة الصوت اللي بنحتفظ بيه قبل ما نلقط كلمة التنبيه، عشان التسجيل
+# يبقى فيه الاسم والطلب كاملين من غير ما نستنى الموديل يخلص الجملة.
+PREROLL_SECONDS = 2.0
 
 
 def say(text: str) -> None:
@@ -1163,6 +1861,88 @@ def say(text: str) -> None:
         pass
 
 
+# الكلمات اللي الموديل مسموح يسمعها: كلمة التنبيه واختلافاتها. الحصر ده هو
+# اللي بيخلّي استهلاك المعالج قليل والباقي كله بيتجاهل.
+# الصيغ اللي بنقبلها كلمة تنبيه: الصيغ الرسمية الأول (بمسافات للقراية)،
+# وبعدها الهجاءات القريبة اللي موديل العربي بيرجّعها فعلاً في التسجيلات
+# (اتقاست على صوت حقيقي: «يا اينو» بترجع «يعينو» أو «يعينه» أو «عيني»
+# أو «هيا انو»). مفيش أي مطابقة تقريبية غير دول.
+WAKE_GRAMMAR = ("يا اينو", "ياينو")
+WAKE_FORMS = tuple("".join(form.split()) for form in WAKE_GRAMMAR) + (
+    "يعينو", "يعينه", "اينو", "اينه")
+# «عيني» كلمة عادية في المصري، فبنقبلها لوحدها بثقة أعلى ومعاها كلام.
+WAKE_SOFT_FORMS = ("عيني", "عينه", "عينو")
+# أول كلمة في الجملة المسموح بعدها بالاسم
+WAKE_HEADS = ("يا", "ياه", "هيا", "هي")
+# تاني كلمة لو الاسم اتقسم على كلمتين
+WAKE_SECONDS = ("اينو", "اينه", "انو", "انه", "ينو", "ينه", "عينو", "عينه")
+WAKE_CONF = 0.35              # أقل ثقة لكلمة من كلمات الاسم (اتقاست: 0.39-1.0)
+WAKE_CONF_SOFT = 0.45         # «عيني» وحدها محتاجة ثقة أعلى
+
+
+def wake_norm(text: str) -> str:
+    """توحيد بسيط للعربي قبل المقارنة: همزات وياء وتاء مربوطة وتشكيل."""
+    text = (text or "").strip().lower()
+    for old, new in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي"),
+                     ("ـ", "")):
+        text = text.replace(old, new)
+    text = "".join(ch for ch in text if not ("\u064b" <= ch <= "\u0652"))
+    return " ".join(text.split())
+
+
+def wake_gate(info: dict) -> bool:
+    """القرار النهائي: هل النسخة اللي الموديل طلعها بتبدأ بكلمة التنبيه؟
+
+    بشروط صارمة: الاسم لازم يبقى في أول الكلام (أول كلمة أو أول كلمتين)،
+    والصيغة لازم تبقى واحدة من الصيغ المسجلة، وثقة الكلمات لازم تعدّي الحد
+    اللي اتقاس على تسجيلات حقيقية. أي كلام تاني بيترمي في صمت.
+    """
+    words = [(w.get("word", ""), float(w.get("conf", 0.0)))
+             for w in (info.get("result") or [])]
+    if not words:
+        # بعض النسخ بترجّع نص من غير ثقة: بنقبل المطابقة الصارمة بس
+        text = wake_norm(info.get("text", ""))
+        return bool(text) and text.split()[0] in WAKE_FORMS
+    first, conf_first = wake_norm(words[0][0]), words[0][1]
+    if not first:
+        return False
+    if first in WAKE_FORMS and conf_first >= WAKE_CONF:
+        return True
+    if first in WAKE_SOFT_FORMS and conf_first >= WAKE_CONF_SOFT and len(words) >= 2:
+        return True
+    if first in WAKE_HEADS and len(words) >= 2:
+        second, conf_second = wake_norm(words[1][0]), words[1][1]
+        if conf_first < WAKE_CONF or conf_second < WAKE_CONF:
+            return False
+        if second in WAKE_SECONDS:
+            return True
+        return second.startswith(("اين", "ينو", "انو"))
+    return False
+
+
+def wake_quick(text: str) -> bool:
+    """فحص سريع على الكلام اللي لسه بيتقال، عشان نبدأ نسجل على طول.
+
+    ده مش القرار: بيبدأ التسجيل بس، والقرار النهائي من wake_gate على
+    النسخة النهائية. لو النسخة النهائية مش مطابقة، التسجيل بيترمي في صمت.
+    """
+    words = wake_norm(text).split()
+    if not words:
+        return False
+    first = words[0]
+    # «يا» لوحدها بداية أي جملة، فمش بنستخدمها للمطابقة الجزئية
+    if first not in WAKE_HEADS and len(first) >= 2:
+        for form in WAKE_FORMS + WAKE_SOFT_FORMS:
+            if form.startswith(first) or first.startswith(form):
+                return True
+    if first in WAKE_HEADS and len(words) >= 2:
+        second = words[1]
+        for form in WAKE_SECONDS:
+            if form.startswith(second) or second.startswith(form):
+                return True
+    return False
+
+
 def listen_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
@@ -1170,27 +1950,61 @@ def listen_args():
     parser.add_argument("--wake-model", default="hey_jarvis")
     parser.add_argument("--phrase", default="Hey Jarvis")
     parser.add_argument("--model-dir", default="")
+    parser.add_argument("--vosk-dir", default="")
     return parser.parse_args()
 
 
-def post_task(port: int, text: str) -> None:
-    payload = json.dumps({"task": text}).encode("utf-8")
+def post_voice(port: int, data: bytes, text: str) -> None:
+    """بيبعت التسجيل نفسه للبرنامج، ومعاه اللي الموديل الصغير سمعه."""
+    import base64
+
+    payload = json.dumps({"audio": base64.b64encode(data).decode("ascii"),
+                          "text": text}).encode("utf-8")
     request = urllib.request.Request(
-        "http://127.0.0.1:%d/api/run" % port,
+        "http://127.0.0.1:%d/api/voice" % port,
         data=payload,
         headers={"Content-Type": "application/json"},
     )
-    try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            response.read()
-        say("بعتت المهمة للبرنامج.")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 409:
-            say("فيه مهمة شغالة، فسبت دي.")
-        else:
-            say("البرنامج رفض المهمة (%s)." % exc.code)
-    except Exception:
-        say("مش قادر أوصل للبرنامج.")
+    # لو لسه بينفّذ الطلب اللي قبله، بنستنى لحد ما يخلص ونبعت بدل ما نضيّع كلامه.
+    deadline = time.time() + BUSY_WAIT_SECONDS
+    told_busy = False
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                response.read()
+            say("بعتت التسجيل للبرنامج.")
+            return
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409 and time.time() < deadline:
+                if not told_busy:
+                    say("لسه بينفّذ اللي قبله، هستنى يخلص وأبعت.")
+                    told_busy = True
+                time.sleep(0.5)
+                continue
+            if exc.code == 409:
+                say("فيه مهمة شغالة، فسبت دي.")
+            else:
+                say("البرنامج رفض المهمة (%s)." % exc.code)
+            return
+        except Exception:
+            say("مش قادر أوصل للبرنامج.")
+            return
+
+
+def _command_text(final: dict) -> str:
+    """نص الطلب من غير كلمة التنبيه، من آخر نسخة نهائية للموديل.
+
+    ده للتجربة السريعة بس (الأوامر المعروفة)، والباقي بيروح لموديل أكبر.
+    """
+    words = [w.get("word", "") for w in (final.get("result") or [])]
+    if not words:
+        return ""
+    norm = wake_norm(" ".join(words)).split()
+    if not norm:
+        return ""
+    if norm[0] in WAKE_HEADS and len(norm) >= 2:
+        return " ".join(words[2:]).strip()
+    return " ".join(words[1:]).strip()
 
 
 def wav_bytes(frames) -> bytes:
@@ -1206,19 +2020,6 @@ def wav_bytes(frames) -> bytes:
     return buffer.getvalue()
 
 
-def transcribe(api_key: str, model: str, data: bytes) -> str:
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=model,
-        contents=[types.Part.from_bytes(data=data, mime_type="audio/wav"), PROMPT],
-    )
-    text = (getattr(response, "text", "") or "").strip()
-    return text.replace("فاضي", "").strip(" .،\n")
-
-
 def main() -> int:
     args = listen_args()
     api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
@@ -1227,37 +2028,60 @@ def main() -> int:
         return 2
 
     folder = args.model_dir or os.path.dirname(os.path.abspath(__file__))
-    jarvis = os.path.join(folder, "hey_jarvis_v0.1.onnx")
-    melspec = os.path.join(folder, "melspectrogram.onnx")
-    embedding = os.path.join(folder, "embedding_model.onnx")
-    for path in (jarvis, melspec, embedding):
-        if not os.path.isfile(path):
-            say("ملف الموديل ناقص (%s)." % os.path.basename(path))
-            return 4
+    if not os.path.isdir(folder):
+        say("ملف موديل العربي ناقص (%s)." % os.path.basename(folder.rstrip("\\/")))
+        return 4
 
     try:
         import numpy as np
         import sounddevice as sd
-        # openwakeword بيحمّل في الأول موديل تدريب مش بنستخدمه، ومحتاج مكتبات
-        # كبيرة (scipy وscikit-learn) عشان يتحمّل. بنستبدله بحاجة فاضية عشان
-        # ماننزّلش 43 ميجا على الفاضي؛ اللي بنستخدمه فعلاً هو model.py.
-        stub = types.ModuleType("openwakeword.custom_verifier_model")
-        stub.train_custom_verifier = lambda *a, **k: None
-        sys.modules["openwakeword.custom_verifier_model"] = stub
-        from openwakeword.model import Model
     except Exception as exc:
         detail = str(exc).strip().replace("\n", " ")[:120] or type(exc).__name__
         say("المكتبات مش متثبتة (%s)." % detail)
         return 3
 
-    try:
-        detector = Model(wakeword_models=[jarvis], inference_framework="onnx",
-                         melspec_model_path=melspec,
-                         embedding_model_path=embedding)
-    except Exception as exc:
-        detail = str(exc).strip().replace("\n", " ")[:120] or type(exc).__name__
-        say("موديل نداء الاسم مش راضي يتحمل (%s)." % detail)
-        return 4
+    # العربي لو موديله جاهز، وإلا الإنجليزي. الاتنين مش بيشتغلوا مع بعض.
+    mode, detector = "english", None
+    if args.vosk_dir and os.path.isdir(args.vosk_dir):
+        try:
+            # vosk بيستورد srt في أول الملف وهو لأدوات الترجمة بس، إحنا مش
+            # بنستخدمها، فبنحط مكانها وحدة فاضية بدل ما ننزّل مكتبة زيادة.
+            sys.modules.setdefault("srt", types.ModuleType("srt"))
+            import vosk
+            vosk.SetLogLevel(-1)
+            # من غير حصر صيغ: الحصر كان بيخلّي أي كلام يتحوّل لأقرب صيغة من
+            # صيغ الاسم، فكان بيشتغل على أي كلام. دلوقتي الموديل بيسمع عادي،
+            # وإحنا اللي بنرفض أي كلام مش بادئ بالاسم.
+            detector = vosk.KaldiRecognizer(vosk.Model(args.vosk_dir), SAMPLE_RATE)
+            detector.SetWords(True)
+            mode = "arabic"
+        except Exception as exc:
+            say("موديل العربي مش راضي يتحمل (%s)، هسمع بالإنجليزي."
+                % type(exc).__name__)
+            detector = None
+
+    if detector is None:
+        folder = args.model_dir or os.path.dirname(os.path.abspath(__file__))
+        jarvis = os.path.join(folder, "hey_jarvis_v0.1.onnx")
+        melspec = os.path.join(folder, "melspectrogram.onnx")
+        embedding = os.path.join(folder, "embedding_model.onnx")
+        for path in (jarvis, melspec, embedding):
+            if not os.path.isfile(path):
+                say("ملف الموديل ناقص (%s)." % os.path.basename(path))
+                return 4
+        try:
+            stub = types.ModuleType("openwakeword.custom_verifier_model")
+            stub.train_custom_verifier = lambda *a, **k: None
+            sys.modules["openwakeword.custom_verifier_model"] = stub
+            from openwakeword.model import Model
+            detector = Model(wakeword_models=[jarvis], inference_framework="onnx",
+                             melspec_model_path=melspec,
+                             embedding_model_path=embedding)
+            mode = "english"
+        except Exception as exc:
+            detail = str(exc).strip().replace("\n", " ")[:120] or type(exc).__name__
+            say("موديل نداء الاسم مش راضي يتحمل (%s)." % detail)
+            return 4
 
     try:
         stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
@@ -1273,55 +2097,132 @@ def main() -> int:
     speaking = False
     silent_for = 0.0
     recorded_for = 0.0
+    detect_total = 0.0
+    detect_count = 0
+    follow_until = 0.0
+    follow_on = False
+    loud_run = 0
+    started_at = 0.0
+    gate_ok = False          # الاسم اتأكد في النسخة النهائية؟
+    last_final = {}          # آخر نسخة نهائية من الموديل
+    # بنحتفظ بآخر ثانيتين صوت، عشان لما نلقط الاسم نبدأ التسجيل من قبلها
+    # شوية بدل ما نستنى الموديل يخلص الجملة كلها.
+    preroll = collections.deque(maxlen=max(1, int(PREROLL_SECONDS / FRAME_SECONDS)))
     try:
         while True:
             block, overflowed = stream.read(FRAME)
             block = np.asarray(block, dtype=np.int16).reshape(-1)
-            score = 0.0
-            try:
-                scores = detector.predict(block)
-                if isinstance(scores, dict) and scores:
-                    score = max(float(value) for value in scores.values())
-            except Exception:
-                score = 0.0
+            loudness = float(np.sqrt(np.mean(block.astype(np.float64) ** 2)))
+            now = time.time()
 
             if not speaking:
-                if score >= WAKE_THRESHOLD:
+                if follow_until and now < follow_until:
+                    # نافذة المتابعة: أي كلام دلوقتي يعتبر طلب جديد من غير الاسم
+                    if loudness >= 350:
+                        loud_run += 1
+                    else:
+                        loud_run = 0
+                    if loud_run >= 3:
+                        speaking = True
+                        frames = list(preroll) or [block]
+                        silent_for = 0.0
+                        recorded_for = len(frames) * FRAME_SECONDS
+                        loud_run = 0
+                        gate_ok = True       # نافذة المتابعة مش محتاجة الاسم
+                        preroll.clear()
+                        started_at = now - recorded_for
+                    continue
+                if follow_until:
+                    follow_until = 0.0
+                    if follow_on:
+                        follow_on = False
+                        say("@@follow@@ off")
+                    say("خلص وقت المتابعة. قول «%s» لو عايز حاجة تانية." % args.phrase)
+                preroll.append(block)
+                predict_started = time.time()
+                final_hit = False
+                try:
+                    if mode == "arabic":
+                        if detector.AcceptWaveform(block.tobytes()):
+                            last_final = json.loads(detector.Result())
+                            final_hit = wake_gate(last_final)
+                            hit = final_hit
+                        else:
+                            heard = json.loads(detector.PartialResult()).get("partial", "")
+                            hit = wake_quick(heard)
+                    else:
+                        scores = detector.predict(block)
+                        final_hit = bool(scores) and max(float(v) for v in scores.values()) >= WAKE_THRESHOLD
+                        hit = final_hit
+                except Exception:
+                    hit = False
+                detect_total += time.time() - predict_started
+                detect_count += 1
+                if hit:
                     speaking = True
-                    frames = [block]
+                    frames = list(preroll) or [block]
+                    preroll.clear()
                     silent_for = 0.0
-                    recorded_for = FRAME_SECONDS
-                    say("سمعت الاسم، بسجل…")
+                    recorded_for = len(frames) * FRAME_SECONDS
+                    gate_ok = final_hit
+                    started_at = now - recorded_for
                 continue
 
             frames.append(block)
             recorded_for += FRAME_SECONDS
-            loudness = float(np.sqrt(np.mean(block.astype(np.float64) ** 2)))
             if loudness < 350:
                 silent_for += FRAME_SECONDS
             else:
                 silent_for = 0.0
-
-            done = (silent_for >= SILENCE_SECONDS and recorded_for >= MIN_SECONDS)
-            if done or recorded_for >= MAX_SECONDS:
-                speaking = False
-                if recorded_for < MIN_SECONDS:
-                    say("مفيش كلام، بسمع تاني.")
-                    continue
-                say("خلصت التسجيل، بحوّله نص…")
-                data = wav_bytes(frames)
-                frames = []
+            # الموديل ممكن يخلّص جملة وهو لسه بيتكلم: بنشوف الاسم اتأكد ولا لأ
+            if mode == "arabic":
                 try:
-                    text = transcribe(api_key, args.model, data)
-                except Exception as exc:
-                    say("مقدرتش أحوّل التسجيل نص (%s)." % type(exc).__name__)
-                    continue
-                if not text:
-                    say("مسمعتش كلام واضح، بسمع تاني.")
-                    continue
-                say("فهمت: " + (text if len(text) <= 120 else text[:120] + "…"))
-                post_task(args.port, text)
-                say("بسمع تاني…")
+                    if detector.AcceptWaveform(block.tobytes()):
+                        last_final = json.loads(detector.Result())
+                        if wake_gate(last_final):
+                            gate_ok = True
+                except Exception:
+                    pass
+            done = (silent_for >= SILENCE_SECONDS and recorded_for >= MIN_SECONDS)
+            if not (done or recorded_for >= MAX_SECONDS):
+                continue
+
+            speaking = False
+            record_done = time.time()
+            if recorded_for < MIN_SECONDS:
+                say("مفيش كلام، بسمع تاني.")
+                frames = []
+                gate_ok = False
+                continue
+            if mode == "arabic" and not gate_ok:
+                # الكلام مش بادئ بكلمة التنبيه: بيترمي في صمت، مفيش كارت
+                # ومفيش نافذة متابعة.
+                frames = []
+                continue
+            data = wav_bytes(frames)
+            frames = []
+            gate_ok = False
+            vosk_text = _command_text(last_final)
+            say("بعتت التسجيل للبرنامج.")
+            post_voice(args.port, data, vosk_text)
+            posted = time.time()
+            # الأرقام بالملي ثانية: تسجيل، إرسال، ومتوسط كلفة فحص الاسم لكل
+            # إطار (عشان نعرف لو الفحص نفسه هو البطء).
+            wake_ms = (detect_total / detect_count * 1000.0) if detect_count else 0.0
+            detect_total = 0.0
+            detect_count = 0
+            say("@@timing@@ rec=%d stt=%d post=%d wake=%d audio=%d"
+                % (max(0.0, record_done - started_at) * 1000.0,
+                   0,
+                   (posted - record_done) * 1000.0,
+                   wake_ms, len(data)))
+            follow_until = time.time() + FOLLOWUP_SECONDS
+            if not follow_on:
+                follow_on = True
+                say("@@follow@@ on")
+                say("بسمعك… قول طلبك على طول من غير الاسم (%d ثانية)." % int(FOLLOWUP_SECONDS))
+            else:
+                say("بسمعك… (%d ثانية)." % int(FOLLOWUP_SECONDS))
     except KeyboardInterrupt:
         pass
     finally:
@@ -1338,22 +2239,148 @@ if __name__ == "__main__":
 '''
 
 
+def _wake_python_has_pip(exe: str) -> bool:
+    try:
+        result = subprocess.run(
+            [exe, "-m", "pip", "--version"], capture_output=True, text=True,
+            timeout=40, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception:
+        return False
+    return result.returncode == 0
+
+
+def _wake_has_packages(exe: str) -> bool:
+    """هل المكتبات الكبيرة متثبتة على البايثون ده خلاص؟
+
+    بنشوف الفولدر بس، من غير ما نشغّل بايثون: لو المكتبات هناك يبقى ده
+    البايثون اللي بنكمل عليه، وماينفعش ننقلها لنسخة تانية.
+    """
+    try:
+        folder = os.path.join(os.path.dirname(exe), "Lib", "site-packages")
+        return (os.path.isdir(os.path.join(folder, "_sounddevice_data"))
+                and os.path.isdir(os.path.join(folder, "onnxruntime")))
+    except Exception:
+        return False
+
+
+def _wake_python_version(exe: str) -> str:
+    try:
+        result = subprocess.run(
+            [exe, "-c", "import sys; print(sys.version.split()[0])"],
+            capture_output=True, text=True, timeout=25, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception:
+        return ""
+    return (result.stdout or "").strip()
+
+
+def _wake_py_path():
+    """مكان ملف البايثون المحفوظ: جنب app.py نفسه."""
+    return BASE_DIR / WAKE_PY_FILE
+
+
+def _wake_python_saved():
+    """البايثون اللي اتسجل قبل كده، لو لسه موجود و3.12."""
+    try:
+        path = _wake_py_path().read_text(encoding="utf-8").strip().splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    if not path:
+        return None
+    if not os.path.isfile(path):
+        log("wake: saved interpreter %s is gone, choosing again" % path)
+        return None
+    version = _wake_python_version(path)
+    if not version.startswith("3.12"):
+        log("wake: saved interpreter %s reports %s, choosing again" % (path, version or "nothing"))
+        return None
+    log("wake: using the saved interpreter %s (%s)" % (path, version))
+    return [path]
+
+
+def _wake_save_python(exe: str) -> None:
+    """بنسجّل البايثون اللي اشتغل، عشان مايتغيرش في تحديث جاي."""
+    if not exe or os.name != "nt":
+        return
+    try:
+        target = _wake_py_path()
+        saved = ""
+        if target.is_file():
+            saved = target.read_text(encoding="utf-8").strip()
+        if saved == exe:
+            return
+        target.write_text(exe + "\n", encoding="utf-8")
+        log("wake: saved interpreter %s" % exe)
+    except OSError as exc:
+        log("wake: could not save the interpreter (%s)" % exc)
+
+
 def _wake_python():
-    """أمر بايثون 3.12، أو None لو مش موجود (onnxruntime مالوش نسخة لأحدث)."""
+    """مسار بايثون 3.12 الكامل، أو None لو مش موجود.
+
+    بنرجّع المسار الكامل مش اسم على PATH، عشان الفحص وpip والمستمع
+    يشتغلوا على نفس البايثون بالظبط. على جهاز فيه نسختين من 3.12 (نسخة
+    المتجر ونسخة python.org) الاسم على PATH ممكن يودّي لواحدة والتثبيت
+    يروح للتانية، وساعتها كل تثبيت "بينجح" والمستمع بيفضل يقول إن المكتبة
+    ناقصة.
+    """
     if os.name != "nt":
         return [sys.executable]
+    saved = _wake_python_saved()
+    if saved:
+        return saved
+    candidates = []
     for command in (["py", "-3.12"], ["python3.12"], ["python"]):
         try:
             result = subprocess.run(
-                command + ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
-                capture_output=True, text=True, timeout=25,
+                command + ["-c", "import sys; print(sys.version_info[0], sys.version_info[1], sys.executable, sep='|')"],
+                capture_output=True, text=True, timeout=25, encoding="utf-8", errors="replace",
                 creationflags=CREATE_NO_WINDOW,
             )
         except Exception:
             continue
-        if result.returncode == 0 and (result.stdout or "").strip() == "3.12":
-            return command
-    return None
+        line = (result.stdout or "").strip()
+        if result.returncode != 0 or line.count("|") != 2:
+            continue
+        major, minor, exe = [part.strip() for part in line.split("|")]
+        if (major, minor) != ("3", "12") or not exe or not os.path.exists(exe):
+            continue
+        candidates.append(exe)
+    if not candidates:
+        return None
+
+    def score(path):
+        low = path.lower()
+        store = "windowsapps" in low        # نسخة المتجر: بنفضّلها آخر حاجة
+        # الأهم: البايثون اللي المكتبات متثبتة عنده خلاص مايتغيّرش، عشان
+        # تحديث جاي ما ينقّلش المكتبات على نسخة تانية.
+        has_packages = _wake_has_packages(path)
+        # وبعده اللي عنده pip (من غيره مفيش تثبيت أصلاً)، وبعدين نسخة
+        # python.org قبل نسخة المتجر
+        return (0 if has_packages else 1,
+                0 if _wake_python_has_pip(path) else 1, 1 if store else 0, len(low))
+
+    return [sorted(dict.fromkeys(candidates), key=score)[0]]
+
+
+def _wake_note_python(exe: str) -> None:
+    """بنكتب مسار البايثون في السجل وفي الكارت، عشان يبقى واضح دايمًا."""
+    version = ""
+    try:
+        result = subprocess.run(
+            [exe, "-c", "import sys; print(sys.version.split()[0])"],
+            capture_output=True, text=True, timeout=25, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        version = (result.stdout or "").strip()
+    except Exception:
+        pass
+    log("wake: interpreter %s (%s)" % (exe, version or "?"))
+    with _lock:
+        _state.setdefault("wake", {})["python"] = exe
 
 
 def _wake_write_listener() -> str:
@@ -1633,12 +2660,14 @@ def _wake_file_ok(path, size: int, sha: str) -> bool:
         return False
 
 
-def _wake_fetch_all(python) -> str:
+def _wake_fetch_all(python, items=None) -> str:
     """بينزّل الملفات الناقصة، ملف ورا ملف، وكل واحد بحجمه ورقمه في الكارت.
 
     اللي متثبت خلاص على الجهاز بنفس الإصدار مش بيتنزّل تاني.
     """
-    entries = [("wheel", item) for item in _wake_missing(python)]
+    if items is None:
+        items = _wake_missing(python)
+    entries = [("wheel", item) for item in items]
     entries += [("model", item) for item in WAKE_MODELS]
     total = len(entries)
     skipped = len(WAKE_WHEELS) - len(entries) + len(WAKE_MODELS)
@@ -1673,6 +2702,210 @@ def _wake_fetch_all(python) -> str:
     _wake_clear_progress()
     log("wake: all %d files ready" % total)
     return ""
+
+
+def _wake_extract_models() -> str:
+    """بتفك موديل العربي، بس بعد ما تتأكد إن الملف سليم بالحجم والبصمة.
+
+    ملف ناقص أو بايظ مايتفكش أبدًا: الناقص بيكمّل تحميله، والبايظ بيتشال
+    وينزل من الأول. ولو الفك فشل لأي سبب، الفولدر الناقص بيتشال كله.
+    """
+    import shutil
+    import zipfile
+
+    if all((WAKE_MODELS_DIR / folder).is_dir() for folder in ARABIC_DIRS):
+        return ""
+    label, filename, url, size, sha = ARABIC_MODEL[:5]
+    path = WAKE_DIR / filename
+    if not path.is_file():
+        return ""                     # لسه مااتنزّلش خالص
+    try:
+        have = path.stat().st_size
+    except OSError:
+        return ""
+    if not _wake_file_ok(path, size, sha):
+        if have >= size:
+            # الحجم كامل والبصمة غلط: الملف بايظ، بنمسحه وينزل من الأول
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            log("wake: arabic model hash mismatch at full size, deleted")
+            _wake_say("ملف موديل العربي نازل بايظ، هنزّله تاني من الأول.")
+        else:
+            log("wake: arabic model incomplete %d/%d, not unpacking" % (have, size))
+        return ""                     # مش بنفك حاجة ناقصة
+    _wake_say("بفك موديل العربي…")
+    try:
+        WAKE_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(path) as archive:
+            archive.extractall(WAKE_MODELS_DIR)
+    except Exception as exc:                        # noqa: BLE001
+        log("wake: extract failed %s: %s" % (filename, exc))
+        shutil.rmtree(WAKE_MODELS_DIR, ignore_errors=True)
+        return "مش قادر أفك موديل العربي. هجرب تاني لوحده."
+    if not all((WAKE_MODELS_DIR / folder).is_dir() for folder in ARABIC_DIRS):
+        shutil.rmtree(WAKE_MODELS_DIR, ignore_errors=True)
+        log("wake: extract left no model folder, cleaned up")
+        return "مش قادر أفك موديل العربي. هجرب تاني لوحده."
+    log("wake: extracted %s into %s" % (filename, WAKE_MODELS_DIR))
+    _wake_say("موديل العربي جاهز.")
+    return ""
+
+
+_arabic = {"ready": False, "started": False}
+
+
+def _wake_arabic_ready(python=None) -> bool:
+    """موديل العربي جاهز فعلًا؟ الفولدر اتفك، وvosk بيتحمّل مع البايثون ده."""
+    for folder in ARABIC_DIRS:
+        if not (WAKE_MODELS_DIR / folder).is_dir():
+            return False
+    python = python or _wake_python()
+    if not python:
+        return False
+    try:
+        result = subprocess.run(
+            python + ["-c", "import vosk"], capture_output=True, timeout=90,
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+    except Exception:
+        return False
+    return result.returncode == 0
+
+
+def _wake_arabic_percent() -> int:
+    """قد إيه من موديل العربي نزل، عشان يبان في الكارت."""
+    try:
+        done = (WAKE_DIR / ARABIC_MODEL[1]).stat().st_size
+    except OSError:
+        done = 0
+    return max(0, min(100, int(done * 100 / float(ARABIC_MODEL[3]))))
+
+
+def _wake_set_phrase() -> None:
+    """الكارت بيقول كلمة التنبيه الشغالة دلوقتي، ونسبة العربي لو لسه بينزل."""
+    ready = _arabic["ready"]
+    percent = _wake_arabic_percent()
+    with _lock:
+        wake = _state.setdefault("wake", {})
+        wake["arabic"] = ready
+        if ready:
+            wake["phrase"] = WAKE_PHRASE
+        elif percent > 0:
+            wake["phrase"] = "%s (العربي بينزل %d%%)" % (WAKE_PHRASE_EN, percent)
+        else:
+            wake["phrase"] = WAKE_PHRASE_EN
+
+
+def _wake_pip_install(python, path) -> bool:
+    """تثبيت ملف واحد من على القرص، بالإجبار، من غير نت."""
+    try:
+        result = subprocess.run(
+            python + ["-m", "pip", "install", "--no-index", "--no-deps",
+                      "--force-reinstall", "--upgrade", str(path)],
+            capture_output=True, text=True, timeout=900, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+    except Exception as exc:
+        log("wake: vosk install failed %s" % exc)
+        return False
+    log("wake: vosk install -> %s" % result.returncode)
+    return result.returncode == 0
+
+
+def _wake_switch_detector() -> None:
+    """بنعيد تشغيل المستمع عشان يقرا موديل العربي اللي خلص."""
+    with _lock:
+        _wake_gen["value"] += 1
+        _wake_gen["paused"] = False
+        _state.setdefault("wake", {})["follow"] = False
+    _wake_cancel.set()
+    with _lock:
+        process = _wake_process.pop("proc", None)
+    if process is not None:
+        try:
+            process.terminate()
+        except Exception:
+            pass
+        try:
+            process.wait(timeout=5)
+        except Exception:
+            pass
+    _wake_cancel.clear()
+    with _lock:
+        _wake_gen["value"] += 1
+        gen = _wake_gen["value"]
+        _state.setdefault("wake", {})["status"] = "preparing"
+    threading.Thread(target=_wake_supervisor_safe, args=(gen,), daemon=True).start()
+
+
+def _wake_arabic_worker() -> None:
+    """بينزّل العربي في الخلفية، والإنجليزي شغال. أول ما يخلص بيحوّل عليه."""
+    while not _wake_cancel.is_set():
+        if _arabic["ready"]:
+            return
+        python = _wake_python()
+        if not python:
+            return
+        if _wake_arabic_ready(python):
+            _arabic["ready"] = True
+            _wake_set_phrase()
+            _wake_say("الموديل العربي جاهز، بقيت بسمع «%s»." % WAKE_PHRASE)
+            _wake_switch_detector()
+            return
+        wheel = WAKE_DIR / ARABIC_WHEEL[1]
+        if not _wake_file_ok(wheel, ARABIC_WHEEL[3], ARABIC_WHEEL[4]):
+            problem = _wake_download(ARABIC_WHEEL[2], wheel, ARABIC_WHEEL[3], "vosk")
+            if problem:
+                log("wake: arabic wheel download failed: %s" % problem)
+                if _wake_cancel.wait(120):
+                    return
+                continue
+        if not _wake_pip_install(python, wheel):
+            if _wake_cancel.wait(300):
+                return
+            continue
+        model = WAKE_DIR / ARABIC_MODEL[1]
+        if not _wake_file_ok(model, ARABIC_MODEL[3], ARABIC_MODEL[4]):
+            problem = _wake_download(ARABIC_MODEL[2], model, ARABIC_MODEL[3], ARABIC_MODEL[0])
+            if problem:
+                log("wake: arabic model download failed: %s" % problem)
+                if _wake_cancel.wait(120):
+                    return
+                continue
+            if not _wake_file_ok(model, ARABIC_MODEL[3], ARABIC_MODEL[4]):
+                try:
+                    model.unlink()
+                except OSError:
+                    pass
+                log("wake: arabic model failed its hash after download, deleted")
+                _wake_say("ملف موديل العربي نازل بايظ، هنزّله تاني من الأول.")
+                if _wake_cancel.wait(10):
+                    return
+                continue
+        problem = _wake_extract_models()
+        if problem:
+            log("wake: arabic extract failed: %s" % problem)
+            if _wake_cancel.wait(120):
+                return
+            continue
+        if _wake_arabic_ready(python):
+            _arabic["ready"] = True
+            _wake_set_phrase()
+            _wake_say("الموديل العربي جاهز، بقيت بسمع «%s»." % WAKE_PHRASE)
+            _wake_switch_detector()
+            return
+        if _wake_cancel.wait(120):
+            return
+
+
+def _wake_phrase_loop() -> None:
+    """بيحدّث كلمة التنبيه ونسبة التحميل في الكارت كل شوية."""
+    while not _wake_cancel.is_set():
+        _wake_set_phrase()
+        if _arabic["ready"]:
+            return
+        if _wake_cancel.wait(3):
+            return
 
 
 def _wake_package_name(line: str) -> str:
@@ -1779,12 +3012,34 @@ def _wake_pip_stream(python, pip_args):
     return code, "\n".join(tail[-20:])
 
 
-def _wake_pip_once(python):
-    """بيثبت الملفات اللي نزّلناها من القرص، من غير أي إنترنت خالص."""
-    paths = [str(WAKE_DIR / item[1]) for item in _wake_missing(python)]
+# لو الفحص قال إن موديول معيّن ناقص، بنفكّ الحزمة اللي المفروض تجيبه الأول،
+# عشان ملفاته ما تفضلش مخلوطة مع نسخة قديمة.
+WAKE_MODULE_PACKAGES = {
+    "sounddevice": "sounddevice",
+    "_sounddevice_data": "sounddevice",
+}
+
+
+def _wake_pip_once(python, items=None, missing_module: str = ""):
+    """بيثبت الملفات اللي نزّلناها من القرص بالقوة، من غير أي إنترنت خالص.
+
+    --force-reinstall مقصود: نفس رقم النسخة مش سبب كافي إن pip يقول
+    "متثبتة خلاص" ويسيب ملف ناقص زي حزمة الصوت.
+    """
+    if items is None:
+        items = _wake_missing(python)
+    paths = [str(WAKE_DIR / item[1]) for item in items]
     if not paths:
         return 0, ""
-    return _wake_pip_stream(python, ["--no-index", "--no-deps", "--upgrade"] + paths)
+    drop = WAKE_MODULE_PACKAGES.get((missing_module or "").strip(), "")
+    if drop:
+        code, blob = _wake_pip_stream(python, ["uninstall", "-y", drop])
+        log("wake: uninstall %s -> %s" % (drop, code))
+        if code != 0:
+            _wake_say("مش قادر أشيل النسخة القديمة من %s، هجرب أثبّت فوقها." % drop)
+    log("wake: installing %d files from %s (force)" % (len(paths), WAKE_DIR))
+    return _wake_pip_stream(
+        python, ["--no-index", "--no-deps", "--force-reinstall", "--upgrade"] + paths)
 
 
 def _wake_install(python) -> str:
@@ -1803,7 +3058,16 @@ def _wake_install(python) -> str:
 
 
 def _wake_install_locked(python) -> str:
-    problem = _wake_fetch_all(python)
+    answer = _wake_probe.get("answer") or {}
+    missing_module = str(answer.get("missing") or "")
+    if missing_module:
+        # الفحص قال إن موديول ناقص: بنعيد تثبيت كل الملفات بالقوة، مش
+        # بنسيب أرقام النسخ تقرر.
+        items = list(WAKE_WHEELS)
+        _wake_say("ناقص %s، فهعيد تثبيت ملفات الاستماع كلها بالقوة." % missing_module)
+    else:
+        items = _wake_missing(python)
+    problem = _wake_fetch_all(python, items)
     if problem:
         return "" if problem == "اتلغى" else problem
     attempt = 0
@@ -1815,9 +3079,19 @@ def _wake_install_locked(python) -> str:
             _wake_say("بثبّت المكتبات… أول مرة ممكن تاخد وقت.")
         else:
             _wake_say("بحاول التثبيت تاني (محاولة %d)…" % attempt)
-        code, blob = _wake_pip_once(python)
+        code, blob = _wake_pip_once(python, items, missing_module)
         if code == 0:
-            _wake_say("المكتبات اتثبتت.")
+            names = ", ".join(item[1] for item in items[:3])
+            total = sum(item[3] for item in items)
+            log("wake: installed %d files (%d bytes) from %s; first: %s"
+                % (len(items), total, WAKE_DIR, names))
+            _wake_say("اتثبتت %d ملف (%s) من %s."
+                      % (len(items), _wake_mb(total), WAKE_DIR.name))
+            _wake_ready["ok"] = False
+            if _wake_installed(python):
+                _wake_say("كل المكتبات شغالة.")
+            else:
+                _wake_say("لسه فيه حاجة ناقصة بعد التثبيت، هستنى وأجرب تاني.")
             return ""
         lowered = blob.lower()
         if any(hint in lowered for hint in WAKE_FATAL):
@@ -1834,21 +3108,59 @@ def _wake_install_locked(python) -> str:
         _wake_cancel.wait(wait)
 
 
+def _wake_timing(payload: str) -> None:
+    """أرقام آخر طلب: التسجيل، تحويل الصوت لنص، والإرسال. بالثواني."""
+    values = {}
+    for part in (payload or "").split():
+        if "=" not in part:
+            continue
+        key, _, value = part.partition("=")
+        try:
+            values[key.strip()] = float(value)
+        except ValueError:
+            continue
+    if not values:
+        return
+    total = sum(values.get(key, 0.0) for key in ("rec", "stt", "post"))
+    values["total"] = total
+    values["at"] = time.time()
+    with _lock:
+        _state.setdefault("wake", {})["timing"] = values
+    log("wake: request rec=%d ms, stt=%d ms, post=%d ms, wake-frame=%d ms, "
+        "audio=%d bytes, listener total=%d ms"
+        % (values.get("rec", 0.0), values.get("stt", 0.0), values.get("post", 0.0),
+           values.get("wake", 0.0), int(values.get("audio", 0)), total))
+
+
 def _wake_pump(process) -> None:
-    """بتقرا مخرجات عملية الاستماع سطر سطر لحد ما تقف."""
+    """بتقرا مخرجات المستمع سطر سطر لحد ما العملية تقف.
+
+    سطور "@@follow@@" و"@@timing@@" مش بتتعرض للمستخدم: دول بينقلوا حالة
+    نافذة المتابعة وأرقام آخر طلب.
+    """
     try:
         for line in process.stdout:
             line = (line or "").strip()
-            if line:
-                _wake_say(line)
+            if not line:
+                continue
+            if line.startswith("@@follow@@"):
+                with _lock:
+                    _state.setdefault("wake", {})["follow"] = line.endswith("on")
+                continue
+            if line.startswith("@@timing@@"):
+                _wake_timing(line[len("@@timing@@"):])
+                continue
+            _wake_say(line)
     except Exception:
         pass
     try:
-        code = process.wait(timeout=5)
+        process.wait(timeout=5)
     except Exception:
-        code = None
+        pass
     with _lock:
+        _wake_process.pop("proc", None)
         listening = (_state.get("wake") or {}).get("status") == "listening"
+        _state.setdefault("wake", {})["follow"] = False
     if listening:
         _wake_set("stopped", "الاستماع وقف.")
         _wake_say("الاستماع وقف.")
@@ -1861,7 +3173,11 @@ WAKE_PROBE = (
     "    stub = types.ModuleType('openwakeword.custom_verifier_model')\n"
     "    stub.train_custom_verifier = lambda *a, **k: None\n"
     "    sys.modules['openwakeword.custom_verifier_model'] = stub\n"
-    "    import sounddevice, numpy, google.genai\n"
+    "    import sounddevice\n"
+    "    if sys.platform.startswith('win'):\n"
+    "        import _sounddevice_data\n"
+    "    sounddevice.query_devices()\n"
+    "    import numpy, google.genai\n"
     "    from openwakeword.model import Model\n"
     "except ModuleNotFoundError as exc:\n"
     "    result = {'missing': str(getattr(exc, 'name', '') or exc)}\n"
@@ -1871,12 +3187,16 @@ WAKE_PROBE = (
 )
 
 
+_wake_probe = {"answer": {}}
+
+
 def _wake_installed(python) -> bool:
     """هل المكتبات وملفات الموديل موجودة؟ بنسأل بايثون 3.12 نفسه."""
     if _wake_ready.get("ok"):
         return True
     for filename in WAKE_MODEL_FILES:
         if not (WAKE_DIR / filename).exists():
+            _wake_probe["answer"] = {"missing": filename}
             return False
     try:
         result = subprocess.run(
@@ -1892,7 +3212,15 @@ def _wake_installed(python) -> bool:
             answer = json.loads((result.stdout or "").strip().splitlines()[-1])
         except Exception:
             answer = {}
-        if isinstance(answer, dict) and answer.get("broken"):
+        if not isinstance(answer, dict) or not answer:
+            # المخرجات مش JSON واضح: بنمشي على كود الخروج وبس
+            _wake_probe["answer"] = {}
+            _wake_ready["ok"] = True
+            return True
+        _wake_probe["answer"] = answer
+        if answer.get("missing"):
+            return False
+        if answer.get("broken"):
             # متثبتة بس مش راضية تتحمل: مفيش فايدة نعيد التثبيت، بنشغّل
             # المستمع وهو بيقول السبب في سطر واضح.
             _wake_say("المكتبات متثبتة بس مش راضية تتحمل: %s" % answer["broken"])
@@ -1914,8 +3242,9 @@ def _wake_launch(python):
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     command = python + [str(WAKE_DIR / WAKE_SCRIPT), "--port", str(_server_port["port"]),
-                        "--model", MODEL, "--wake-model", WAKE_MODEL,
-                        "--phrase", WAKE_PHRASE, "--model-dir", str(WAKE_DIR)]
+                        "--model", MODEL, "--phrase", WAKE_PHRASE,
+                        "--model-dir", str(WAKE_DIR),
+                        "--vosk-dir", str(WAKE_MODELS_DIR / ARABIC_DIRS[0])]
     try:
         process = subprocess.Popen(
             command, cwd=str(WAKE_DIR), env=env,
@@ -1931,24 +3260,19 @@ def _wake_launch(python):
     return process
 
 
-def _wake_pump(process) -> None:
-    """بتقرا مخرجات المستمع سطر سطر لحد ما العملية تقف."""
-    try:
-        for line in process.stdout:
-            line = (line or "").strip()
-            if line:
-                _wake_say(line)
-    except Exception:
-        pass
-    try:
-        process.wait(timeout=5)
-    except Exception:
-        pass
-    with _lock:
-        _wake_process.pop("proc", None)
+def _wake_wait(gen: int, seconds: float) -> bool:
+    """بتستنى، وبترجع True لو الاستماع اتوقف أو اتشغّل من جديد."""
+    waited = 0.0
+    step = 0.5
+    while waited < seconds:
+        if not _wake_alive(gen):
+            return True
+        _wake_cancel.wait(step)
+        waited += step
+    return not _wake_alive(gen)
 
 
-def _wake_supervisor() -> None:
+def _wake_supervisor(gen: int = 0) -> None:
     """بتشغّل الاستماع لوحدها من غير أي زرار.
 
     لو المكتبات ناقصة بتنزّلها وتثبتها، وبعدها تشغّل المستمع. ولو المستمع وقف
@@ -1957,7 +3281,7 @@ def _wake_supervisor() -> None:
     3.12، أو مفيش نسخة onnxruntime تنفع على الجهاز.
     """
     attempt = 0
-    while not _wake_cancel.is_set():
+    while _wake_alive(gen):
         attempt += 1
         _wake_set("preparing")
         problem = _wake_write_listener()
@@ -1966,11 +3290,18 @@ def _wake_supervisor() -> None:
             _wake_say(problem)
             return
         python = _wake_python()
+        if python:
+            _wake_note_python(python[0])
         if not python:
             message = ("محتاج Python 3.12 على الجهاز عشان الاستماع يشتغل. "
                        "ثبّته من python.org، والبرنامج هيشغّل الاستماع لوحده بعدها.")
             _wake_set("error", message)
             _wake_say(message)
+            return
+        problem = _wake_extract_models()
+        if problem:
+            _wake_set("error", problem)
+            _wake_say(problem)
             return
         if not _wake_installed(python):
             _wake_set("installing")
@@ -1980,63 +3311,97 @@ def _wake_supervisor() -> None:
                 _wake_set("error", problem)
                 _wake_say(problem)
                 return
-            if _wake_cancel.is_set():
+            if not _wake_alive(gen):
                 break
+            problem = _wake_extract_models()
+            if problem:
+                _wake_set("error", problem)
+                _wake_say(problem)
+                return
+            if not _wake_installed(python):
+                wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
+                _wake_say("لسه ناقص حاجة في المكتبات. هستنى %d دقيقة وأجرب تاني."
+                          % max(1, wait // 60))
+                if _wake_wait(gen, wait):
+                    break
+                continue
             _wake_ready["ok"] = True
-        if _wake_cancel.is_set():
+        if not _wake_alive(gen):
             break
+        # فحص أخير بنفس البايثون اللي هنشغّل بيه، قبل ما نقول إننا جاهزين
+        _wake_ready["ok"] = False
+        if not _wake_installed(python):
+            wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
+            _wake_say("المكتبات مش مظبوطة على البايثون اللي هنشغّل بيه (%s). هستنى وأجرب تاني."
+                      % python[0])
+            if _wake_wait(gen, wait):
+                break
+            continue
+        _wake_ready["ok"] = True
+        _wake_save_python(python[0])
         _wake_set("preparing")
         process = _wake_launch(python)
         if process is None:
             wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
             _wake_say("هستنى %d دقيقة وأجرب أشغّله تاني." % max(1, wait // 60))
-            if _wake_cancel.wait(wait):
+            if _wake_wait(gen, wait):
                 break
             continue
         _wake_set("listening")
         _wake_say("الاستماع شغال.")
+        # العربي بينزل في الخلفية من غير ما يعطّل الإنجليزي
+        if not _arabic["ready"] and not _arabic["started"]:
+            _arabic["started"] = True
+            threading.Thread(target=_wake_arabic_worker, daemon=True).start()
+            threading.Thread(target=_wake_phrase_loop, daemon=True).start()
         _wake_pump(process)
-        if _wake_cancel.is_set():
+        if not _wake_alive(gen):
             break
         wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
         _wake_set("preparing")
         _wake_say("الاستماع وقف. هستنى %d دقيقة وأشغّله تاني لوحده." % max(1, wait // 60))
-        if _wake_cancel.wait(wait):
+        if _wake_wait(gen, wait):
             break
     _wake_clear_progress()
-    if _wake_cancel.is_set():
+    if not _wake_alive(gen) and not _wake_gen["paused"]:
         _wake_set("stopped", "")
 
 
-def _wake_supervisor_safe() -> None:
+def _wake_supervisor_safe(gen: int = 0) -> None:
     """غلاف حوالين المشرف: لو حصل أي خطأ مش متوقع جواه، بنسجله ونستنى
     ونرجّع نشغّله تاني، بدل ما الاستماع يموت للسنة كلها."""
-    while not _wake_cancel.is_set():
+    while _wake_alive(gen):
         try:
-            _wake_supervisor()
+            _wake_supervisor(gen)
             return
         except Exception as exc:                    # noqa: BLE001
             log("wake: supervisor crashed %s: %s" % (type(exc).__name__, exc))
             _wake_say("حصلت مشكلة في الاستماع (%s). هستنى دقيقة وأجرب تاني."
                       % type(exc).__name__)
-            if _wake_cancel.wait(60):
+            if _wake_wait(gen, 60):
                 return
 
 
 def _wake_start() -> bool:
-    """بتبدأ المشرف اللي بيشغّل الاستماع لوحده (بتتنادى عند فتح البرنامج)."""
+    """بتشغّل الاستماع (عند فتح البرنامج، أو لما تدوس شغّل بعد قف)."""
     with _lock:
         wake = _state.setdefault("wake", {})
         if wake.get("status") in ("installing", "listening", "preparing"):
             return False
+        _wake_gen["value"] += 1
+        gen = _wake_gen["value"]
+        _wake_gen["paused"] = False
         wake["status"] = "preparing"
         wake["message"] = ""
         wake["lines"] = []
         wake["progress"] = None
         wake["phrase"] = WAKE_PHRASE
+        wake["follow"] = False
         wake["started_at"] = time.time()
+        wake["paused"] = False
     _wake_cancel.clear()
-    threading.Thread(target=_wake_supervisor_safe, daemon=True).start()
+    _awake_on()          # الجهاز مش بينام طول ما إحنا بنسمع
+    threading.Thread(target=_wake_supervisor_safe, args=(gen,), daemon=True).start()
     return True
 
 
@@ -2055,10 +3420,19 @@ def _wake_autostart() -> None:
 
 
 def _wake_stop() -> None:
-    """بتوقف الاستماع لحد ما البرنامج يتفتح تاني."""
+    """بتوقف الاستماع مؤقتاً. زرار "شغّل" بيرجّعه على طول من غير ما تقفل البرنامج."""
+    with _lock:
+        _wake_gen["paused"] = True
+        _wake_gen["value"] += 1        # المشرف القديم بيموت
+        wake = _state.setdefault("wake", {})
+        wake["follow"] = False
+        wake["paused"] = True
     _wake_cancel.set()
+    _awake_off()         # نسيب الجهاز يرجع لطبيعته وقت الإيقاف
     with _lock:
         process = _wake_process.pop("proc", None)
+    _wake_clear_progress()
+    _wake_set("paused", "متوقف مؤقتاً. دوس شغّل يرجع يسمع.")
     if process is not None:
         try:
             process.terminate()
@@ -2068,9 +3442,7 @@ def _wake_stop() -> None:
             process.wait(timeout=5)
         except Exception:
             pass
-    _wake_clear_progress()
-    _wake_set("stopped", "")
-    _wake_say("الاستماع وقف.")
+    _wake_say("الاستماع وقف مؤقتاً. دوس شغّل يرجع.")
 
 
 def _fetch_remote(name: str) -> bytes:
@@ -2277,6 +3649,10 @@ def _launch_new_instance() -> None:
     """بيفتح نسخة جديدة من البرنامج بنفس البايثون اللي شغال بيه دلوقتي."""
     env = dict(os.environ)
     env["WINDOWS_USE_GUI_NO_BROWSER"] = "1"  # الصفحة المفتوحة هي اللي هتعيد تحميل نفسها
+    # نفس البورت اللي الصفحة فاتحة عليه، وعلامة إن ده إعادة تشغيل بعد تحديث:
+    # النسخة الجديدة لازم تستنى القديمة تقفل بدل ما تفتكر إن فيه نسخة شغالة وتخرج.
+    env["WINDOWS_USE_GUI_PORT"] = str(_server_port["port"])
+    env["WINDOWS_USE_GUI_RESTART"] = "1"
     flags = 0
     if os.name == "nt":
         flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
@@ -2368,6 +3744,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(409, {"error": "فيه مهمة أو قائمة شغالة بالفعل. استنى تخلص الأول."})
                 return
             self._json(200, snapshot())
+        elif path == "/api/voice":
+            import base64
+
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                self._json(400, {"error": "الطلب مش مفهوم."})
+                return
+            try:
+                audio = base64.b64decode(payload.get("audio") or "")
+            except Exception:
+                audio = b""
+            if not audio:
+                self._json(400, {"error": "التسجيل مش واضح."})
+                return
+            text = str(payload.get("text") or "").strip()[:MAX_TASK_CHARS]
+            if not start_voice(audio, text):
+                self._json(409, {"error": "فيه مهمة شغالة بالفعل. استنى تخلص الأول."})
+                return
+            self._json(200, snapshot())
         elif path == "/api/wake/start":
             if not _wake_start():
                 self._json(409, {"error": "الاستماع شغال بالفعل."})
@@ -2375,6 +3771,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, snapshot())
         elif path == "/api/wake/stop":
             _wake_stop()
+            self._json(200, snapshot())
+        elif path == "/api/cancel":
+            stopped = cancel_task()
+            if not stopped:
+                self._json(409, {"error": "مفيش حاجة شغالة دلوقتي."})
+                return
             self._json(200, snapshot())
         elif path == "/api/batch/stop":
             _batch_stop.set()
@@ -2526,9 +3928,15 @@ def main() -> int:
         log("startup failed: index.html missing")
         return 1
 
-    _refresh_key_state()
-
-    if _already_running(PORT):
+    restarting = os.environ.get("WINDOWS_USE_GUI_RESTART") == "1"
+    try:
+        wanted_port = int(os.environ.get("WINDOWS_USE_GUI_PORT") or PORT)
+    except ValueError:
+        wanted_port = PORT
+    # في إعادة التشغيل مبنفتكرش أبدًا إن فيه نسخة شغالة: النسخة القديمة هي
+    # اللي طلبت مننا نفتح، ولو سألناها ممكن نلاقيها لسه بترد ونقفل ونفضل
+    # من غير برنامج (ده اللي كان بيخلّي الصفحة تقول "البرنامج مش شغال").
+    if not restarting and _already_running(PORT):
         url = "http://%s:%d/" % (HOST, PORT)
         log("already running, opening the page only")
         if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
@@ -2543,13 +3951,18 @@ def main() -> int:
         return 0
 
     server = None
-    port = PORT
-    for candidate in (PORT, 8766, 8767, 8768, 0):
+    port = wanted_port
+    # البورت المطلوب الأول، وبعد ما القديمة تقفل بنعيد المحاولة شوية قبل ما
+    # ننط لبورت تاني (الصفحة المفتوحة بتفضل على نفس البورت).
+    candidates = [wanted_port] * 25 + [8766, 8767, 8768, 0]
+    for candidate in candidates:
         try:
             server = ThreadingHTTPServer((HOST, candidate), Handler)
             port = server.server_address[1]
             break
         except OSError:
+            if candidate == wanted_port:
+                time.sleep(0.2)
             continue
     if server is None:
         print("Could not start the local server on 127.0.0.1")
@@ -2557,6 +3970,8 @@ def main() -> int:
         return 1
 
     _server_port["port"] = port
+    with _lock:
+        _state["preparing"] = True       # الصفحة بتقراها وتكتب "بجهّز…"
     url = "http://%s:%d/" % (HOST, port)
     print("windows-use GUI is running at: %s" % url)
     print("Leave this window open. Close it to stop the app.")
@@ -2567,16 +3982,20 @@ def main() -> int:
     threading.Thread(target=_auto_update_boot, args=(server,), daemon=True).start()
     threading.Thread(target=_auto_update_loop, args=(server,), daemon=True).start()
 
-    _wake_autostart()
+    # كل حاجة تقيلة بتشتغل في الخلفية بعد ما السيرفر بقى شغال، والصفحة
+    # بتفتح على طول وبتحدّث نفسها لوحدها وهي بتجهّز.
+    threading.Thread(target=_prepare_setup, daemon=True).start()
+    threading.Thread(target=_wake_autostart, daemon=True).start()
 
     if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
-        threading.Timer(0.8, lambda: _open_browser(url)).start()
+        threading.Timer(0.3, lambda: _open_browser(url)).start()
 
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        _awake_off()
         server.server_close()
 
     if _restart_requested.is_set():
