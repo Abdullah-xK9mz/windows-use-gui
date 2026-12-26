@@ -85,10 +85,10 @@ WAKE_FATAL = ("no matching distribution", "could not find a version",
 # ومفيش حاجة بيتحمّلها pip بنفسه: بننزّلها كلها وبعدين نثبّتها من القرص.
 # بايثون 3.12 على ويندوز 64 بت. متغيّرش الملفات دي في تحديث عادي.
 WAKE_WHEELS = (
-    ("sounddevice", "sounddevice-0.5.6-py3-none-any.whl",
-     "https://files.pythonhosted.org/packages/72/1f/62eef605172bddc1017508469a12f75bc7c4194ece35c734f822795f53b1/sounddevice-0.5.6-py3-none-any.whl",
-     32793,
-     "de099612311ad81e55d31ccbd83f43ea6bf4d87b48f9b6ea55a1fbcde0eee4e0", "0.5.6"),
+    ("sounddevice", "sounddevice-0.5.6-py3-none-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/8d/3e/cbc593c31a5f0d817b3fe97e64aa8461bd0f55cb07b67ce1b776296ae336/sounddevice-0.5.6-py3-none-win_amd64.whl",
+     1009630,
+     "7f4162f514f007b0bf25a3ccfed3f1705bc2ec311888a90232729eec4f57a4f4", "0.5.6-win64"),
     ("cffi", "cffi-2.1.1-cp312-cp312-win_amd64.whl",
      "https://files.pythonhosted.org/packages/d9/79/615cc094e2fb508cade7de88d3b4f6c4ec2bab695c97bce9153dc65aadf5/cffi-2.1.1-cp312-cp312-win_amd64.whl",
      185919,
@@ -241,7 +241,7 @@ WAKE_MODELS = (
      "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb", "v0.5.1"),
 )
 WAKE_MODEL_FILES = ("melspectrogram.onnx", "embedding_model.onnx", "hey_jarvis_v0.1.onnx")
-WAKE_TOTAL_BYTES = 44280723
+WAKE_TOTAL_BYTES = 45257560
 WAKE_CHUNK = 262144
 UPDATE_FILES = ("app.py", "index.html")
 UPDATE_TIMEOUT = 20
@@ -1909,7 +1909,11 @@ WAKE_PROBE = (
     "    stub = types.ModuleType('openwakeword.custom_verifier_model')\n"
     "    stub.train_custom_verifier = lambda *a, **k: None\n"
     "    sys.modules['openwakeword.custom_verifier_model'] = stub\n"
-    "    import sounddevice, numpy, google.genai\n"
+    "    import sounddevice\n"
+    "    if sys.platform.startswith('win'):\n"
+    "        import _sounddevice_data\n"
+    "    sounddevice.query_devices()\n"
+    "    import numpy, google.genai\n"
     "    from openwakeword.model import Model\n"
     "except ModuleNotFoundError as exc:\n"
     "    result = {'missing': str(getattr(exc, 'name', '') or exc)}\n"
