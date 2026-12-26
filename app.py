@@ -509,6 +509,7 @@ _state = {
     "wake": {"status": "none", "message": "", "lines": [], "progress": None,
              "phrase": WAKE_PHRASE, "follow": False, "timing": None, "python": ""},
     "approval": {"pending": None, "mode": "ask"},
+    "session": {"open": False, "at": 0},
     "update": {"message": ""},
     "wake_python": "",
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
@@ -3875,6 +3876,33 @@ def _instance_lock():
     return None
 
 
+# الجلسة: بتتفتح من أي مكان بـCtrl+Shift+Space، وبتتقفل بنفس المفتاح.
+# الصفحة بتقرا الحالة دي وبتفوّس على خانة الطلب لوحدها.
+_session = {"open": False}
+_double_esc = {"last": 0.0}
+DOUBLE_ESC_SECONDS = 1.2
+
+
+def _session_set(open_it: bool) -> None:
+    _session["open"] = bool(open_it)
+    with _lock:
+        _state["session"] = {"open": bool(open_it), "at": time.time()}
+    log("session: %s" % ("open" if open_it else "closed"))
+
+
+def toggle_session() -> bool:
+    """بتفتح وتقفل الجلسة. بترجع الحالة الجديدة."""
+    _session_set(not _session["open"])
+    return _session["open"]
+
+
+def panic() -> None:
+    """Esc مرتين: بتوقف أي شغل وتقفل الجلسة على طول."""
+    log("panic: stop everything")
+    cancel_task()
+    _session_set(False)
+
+
 def _esc_hotkey() -> None:
     """Esc بيوقف المهمة حتى لو الصفحة مش في المقدمة (ويندوز بس).
 
@@ -3890,13 +3918,27 @@ def _esc_hotkey() -> None:
         user32 = ctypes.windll.user32
         if not user32.RegisterHotKey(None, 1, 0, 0x1B):   # 0x1B = Esc
             log("esc hotkey: already taken")
-            return
-        log("esc hotkey: registered")
+        if not user32.RegisterHotKey(None, 2, 0x0002 | 0x0004, 0x20):
+            # 0x0002 = Ctrl، 0x0004 = Shift، 0x20 = Space
+            log("session hotkey: already taken (Ctrl+Shift+Space)")
+        else:
+            log("session hotkey: Ctrl+Shift+Space registered")
         message = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) != 0:
-            if message.message == 0x0312:                 # WM_HOTKEY
-                log("esc hotkey pressed")
-                cancel_task()
+            if message.message != 0x0312:                 # WM_HOTKEY
+                continue
+            if message.wParam == 2:
+                log("session hotkey pressed")
+                toggle_session()
+            else:
+                now = time.time()
+                twice = (now - _double_esc["last"]) <= DOUBLE_ESC_SECONDS
+                _double_esc["last"] = now
+                if twice:
+                    panic()
+                else:
+                    log("esc hotkey pressed")
+                    cancel_task()
     except Exception as exc:                              # noqa: BLE001
         log("esc hotkey failed: %s" % exc)
 
@@ -3999,6 +4041,17 @@ class Handler(BaseHTTPRequestHandler):
             if not start_batch(tasks):
                 self._json(409, {"error": "فيه مهمة أو قائمة شغالة بالفعل. استنى تخلص الأول."})
                 return
+            self._json(200, snapshot())
+        elif path == "/api/session":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            wanted = payload.get("open")
+            if wanted is None:
+                self._json(200, snapshot())
+                return
+            _session_set(bool(wanted))
             self._json(200, snapshot())
         elif path == "/api/approve":
             try:
