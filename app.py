@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -838,11 +839,13 @@ def _run_batch(tasks) -> None:
         if _batch_stop.is_set():
             break
         with _lock:
+            _cancel["event"].clear()
+            gen = _cancel["gen"]
             _state.update(status="running", task=task, started_at=time.time(),
                           finished_at=None, answer="", error="", detail="",
                           batch_index=index)
         log("batch task %d/%d: %s" % (index, total, task[:120].replace("\n", " ")))
-        _run_task(task, RUN_MODE, RUN_MODEL, THINKING)
+        _run_task(task, RUN_MODE, RUN_MODEL, THINKING, gen)
         with _lock:
             failed = _state["status"] == "error"
             error = _state.get("error") or ""
@@ -863,6 +866,8 @@ def start_task(task: str, level: str = "") -> bool:
     with _lock:
         if _state["status"] == "running" or _state["batch_active"]:
             return False
+        _cancel["event"].clear()
+        gen = _cancel["gen"]
         _state.update(
             status="running",
             task=task,
@@ -875,7 +880,7 @@ def start_task(task: str, level: str = "") -> bool:
             detail="",
         )
     log("task started (%s/%s): %s" % (mode, model, task[:120].replace("\n", " ")))
-    threading.Thread(target=_run_task, args=(task, mode, model, thinking),
+    threading.Thread(target=_run_task, args=(task, mode, model, thinking, gen),
                      daemon=True).start()
     return True
 
@@ -1294,12 +1299,8 @@ def _plain_error(message: str, detail: str = ""):
             "«تفاصيل تقنية» اللي تحت."), detail or text
 
 
-def _finish_run(answer: str, error: str, detail: str) -> None:
-    """بتقفل المهمة: بتسجّل النتيجة والوقت وتحدّث الصفحة."""
-    if error:
-        error, detail = _plain_error(error, detail)
-    with _lock:
-        _state["slow"] = ""       # علامة "هتاخد وقت" بتتشال مع نهاية المهمة
+def _record_run(status: str, answer: str, error: str, detail: str) -> None:
+    """بتكتب نتيجة مهمة في الحالة وتضيف كارت في الصفحة."""
     finished_at = time.time()
     log("task finished: status=%s error=%s in %d ms"
         % ("error" if error else "done", (error or "")[:200],
@@ -1308,7 +1309,7 @@ def _finish_run(answer: str, error: str, detail: str) -> None:
         global _run_seq
         _run_seq += 1
         started_at = _state.get("started_at") or finished_at
-        _state["status"] = "error" if error else "done"
+        _state["status"] = status
         _state["answer"] = answer
         _state["error"] = error
         _state["detail"] = detail
@@ -1327,20 +1328,64 @@ def _finish_run(answer: str, error: str, detail: str) -> None:
         del runs[:-MAX_RUNS]
 
 
-def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
+def _finish_run(answer: str, error: str, detail: str, gen=None) -> None:
+    """بتقفل المهمة: بتسجّل النتيجة والوقت وتحدّث الصفحة.
+
+    gen رقم الإلغاء اللي كان وقت بداية الشغل: لو المستخدم لغى في النص، الرقم
+    بيتغير والنتيجة دي بتترمي، عشان مهمة ملغية ماتكتبش "تم" بعدين.
+    """
+    if gen is not None and gen != _cancel["gen"]:
+        log("dropped the result of a cancelled run")
+        return
+    if error:
+        error, detail = _plain_error(error, detail)
+    with _lock:
+        _state["slow"] = ""       # علامة "هتاخد وقت" بتتشال مع نهاية المهمة
+    finished_at = time.time()
+    log("task finished: status=%s error=%s in %d ms"
+        % ("error" if error else "done", (error or "")[:200],
+           max(0.0, finished_at - (_state.get("started_at") or finished_at)) * 1000.0))
+    _record_run("error" if error else "done", answer, error, detail)
+
+
+def cancel_task() -> bool:
+    """زرار "إلغاء المهمة": بتوقف الشغل الحقيقي وترجّع الصفحة جاهزة.
+
+    بترجع False لو مفيش حاجة شغالة أصلًا.
+    """
+    with _lock:
+        busy = _state["status"] == "running" or _state.get("batch_active")
+    if not busy:
+        return False
+    _cancel["gen"] += 1
+    _cancel["event"].set()      # الأمر الشغال بيتقتل هو وكل اللي طالع منه
+    _batch_stop.set()           # والباقي من القائمة مايتنفذش
+    log("cancel requested (gen=%d)" % _cancel["gen"])
+    with _lock:
+        _state["slow"] = ""
+    _record_run("done", "اتلغت المهمة", "", "")
+    return True
+
+
+def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING, gen=None) -> None:
     """بتنفّذ المهمة: الأوامر المعروفة بتتنفذ على طول، والباقي بيروح للموديل."""
+    if gen is None:
+        gen = _cancel["gen"]
     fast_answer = _fast_command(task)
     if fast_answer is not None:
         log("fast path: %r -> %s" % (task[:80], fast_answer[:120]))
-        _finish_run(fast_answer, "", "")
+        _finish_run(fast_answer, "", "", gen)
         return
     planned, needs_loop, plan_error = _run_planned(task)
+    if planned is _CANCELLED:
+        log("planned command cancelled before it finished")
+        return
     if planned is not None:
-        _finish_run(planned, "", "")
+        _finish_run(planned, "", "", gen)
         return
     if plan_error and ARABIC.search(plan_error):
         # رسالة من عندنا (مفيش مفتاح مثلًا): نقولها زي ما هي بدل ما نجرب لوب
-        _finish_run("", plan_error, "")
+        _finish_run("", plan_error, "", gen)
         return
     if needs_loop:
         with _lock:
@@ -1350,7 +1395,7 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
     answer, error, detail = _run_model_task(task, mode, model, thinking)
     with _lock:
         _state["slow"] = ""
-    _finish_run(answer, error, detail)
+    _finish_run(answer, error, detail, gen)
 
 
 # --------------------------------------- الموديل مرة واحدة: بيطلع الأمر وننفذه
@@ -1444,19 +1489,59 @@ def _plan_is_blocked(command: str) -> bool:
     return any(piece in lowered for piece in PLAN_BLOCKED)
 
 
-def _run_command(command: str, timeout: float = 90.0):
-    """بينفذ أمر واحد في cmd ويرجّع (نجح، الخرج)."""
+# زرار "إلغاء المهمة": علامة بتتفتح لما المستخدم يلغي، ورقم بيزيد مع كل إلغاء
+# عشان أي نتيجة تيجي بعد كده من شغل قديم تترمي بدل ما تكتب "تم".
+_cancel = {"gen": 0, "event": threading.Event()}
+
+
+def _kill_tree(process) -> None:
+    """بنقتل العملية وكل اللي طالع منها."""
     try:
-        result = subprocess.run(_command_shell(command), capture_output=True,
-                                timeout=timeout, creationflags=CREATE_NO_WINDOW)
-    except subprocess.TimeoutExpired:
-        return False, "الأمر خد وقت أطول من المسموح، وقفته."
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                           capture_output=True, timeout=20,
+                           creationflags=CREATE_NO_WINDOW)
+        else:
+            # على لينكس/ماك بنقتل المجموعة كلها، عشان اللي طالع من الأمر يموت كمان
+            try:
+                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+            except Exception:
+                process.terminate()
+    except Exception:
+        pass
+    try:
+        process.wait(timeout=5)
+    except Exception:
+        pass
+
+
+def _run_command(command: str, timeout: float = 90.0):
+    """بينفذ أمر واحد في cmd ويرجّع (نجح، الخرج).
+
+    بيتنفذ في عملية لوحدها عشان زرار الإلغاء يقدر يقتلها هي وكل اللي طالع منها.
+    """
+    try:
+        process = subprocess.Popen(_command_shell(command), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE,
+                                   creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+                                   start_new_session=os.name != "nt")
     except Exception as exc:
         return False, "مقدرتش أنفذ الأمر (%s)." % type(exc).__name__
-    out = (result.stdout or b"").decode("utf-8", "replace").strip()
-    err = (result.stderr or b"").decode("utf-8", "replace").strip()
-    text = (out + ("\n" + err if err else "")).strip()
-    return result.returncode == 0, text
+    deadline = time.time() + timeout
+    while True:
+        if _cancel["event"].is_set():
+            _kill_tree(process)
+            return None, "اتلغت"
+        try:
+            out, err = process.communicate(timeout=0.25)
+            break
+        except subprocess.TimeoutExpired:
+            if time.time() > deadline:
+                _kill_tree(process)
+                return False, "الأمر خد وقت أطول من المسموح، وقفته."
+    text = ((out or b"").decode("utf-8", "replace").strip()
+            + ("\n" + (err or b"").decode("utf-8", "replace").strip() if err else "")).strip()
+    return process.returncode == 0, text.strip()
 
 
 def _shorten(text: str, limit: int = 700) -> str:
@@ -1464,6 +1549,11 @@ def _shorten(text: str, limit: int = 700) -> str:
     if len(text) <= limit:
         return text
     return text[:limit] + "…"
+
+
+# علامة إن الأمر اتلغى في النص، عشان _run_task تعرف تسيب الحالة زي ما زرار
+# الإلغاء كتبها بدل ما تكتب نتيجة.
+_CANCELLED = object()
 
 
 def _run_planned(task: str):
@@ -1477,6 +1567,8 @@ def _run_planned(task: str):
         return "الأمر اللي طلع خطر على الجهاز، فمش هنفذه: %s" % _shorten(command, 160), False, ""
     started = time.time()
     ok, output = _run_command(command)
+    if ok is None:                     # المستخدم لغى وهو شغال
+        return _CANCELLED, False, ""
     took = max(0.0, time.time() - started)
     log("planned command (%s, %.1fs): %s" % ("ok" if ok else "failed", took, command[:160]))
     head = "نفّذت: %s" % _shorten(command, 200)
@@ -3492,6 +3584,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, snapshot())
         elif path == "/api/wake/stop":
             _wake_stop()
+            self._json(200, snapshot())
+        elif path == "/api/cancel":
+            stopped = cancel_task()
+            if not stopped:
+                self._json(409, {"error": "مفيش حاجة شغالة دلوقتي."})
+                return
             self._json(200, snapshot())
         elif path == "/api/batch/stop":
             _batch_stop.set()
