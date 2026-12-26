@@ -621,6 +621,8 @@
   var batchMsgEl = document.getElementById('batchMsg');
   var batchNoteEl = document.getElementById('batchNote');
   var wakeStateEl = document.getElementById('wakeState');
+  var wakeCardEl = document.getElementById('wakeCard');
+  var micNoteEl = document.getElementById('micNote');
   var toolNoteEl = document.getElementById('toolNote');
   var toolInstallEl = document.getElementById('toolInstall');
   var whyBtn = document.getElementById('whyBtn');
@@ -921,6 +923,12 @@
     needsKey = !!s.needs_key;
 
     // تحذير (زي windows-use مش متثبت) بيظهر بس مش بيمنع الأوامر السريعة
+    var voiceOn = s.voice !== false;
+    if (wakeCardEl) wakeCardEl.classList.toggle('hidden', !voiceOn);
+    if (micBtn) micBtn.classList.toggle('hidden', !voiceOn);
+    if (micNoteEl && !voiceOn) micNoteEl.classList.add('hidden');
+    if (!voiceOn) showWhy('');
+
     var pkg = s.pkg || {};
     var installLines = (pkg.lines || []).slice(-6).join('\n');
     var banner = s.fatal || setupError || toolError || '';

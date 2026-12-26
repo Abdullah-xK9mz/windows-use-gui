@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -954,6 +955,7 @@ def snapshot() -> dict:
     data["pkg"] = dict(_state.get("pkg") or {})
     data["pkg_missing"] = list(_state.get("pkg_missing") or [])
     data["tool_missing"] = bool(_state.get("tool_missing"))
+    data["voice"] = bool(VOICE)
     return data
 
 
@@ -1549,6 +1551,67 @@ def _fast_volume(which: str, steps: int = 1) -> str:
             "mute": "كتمت الصوت."}.get(which, "ظبطت الصوت.")
 
 
+SEARCH_WORDS = ("ابحث لي عن", "ابحث عن", "بحث لي عن", "بحث عن", "دور لي على",
+                "دور على", "دوّر على", "سيرش", "بحث")
+SEARCH_FILLERS = ("في جوجل", "على جوجل", "في يوتيوب", "على يوتيوب",
+                  "في جوجل عن", "على جوجل عن", "في يوتيوب عن", "على يوتيوب عن",
+                  "لي", "ليا", "من فضلك", "لو سمحت", "بسرعة", "دلوقتي", "حالا",
+                  "الان", "بقى", "يا", "كده")
+FAST_TRIGGERS = ("افتح", "فتح", "شغل", "وريني", "روح", "ادخل", "اقفل", "قفل", "سكر")
+# الكلمات اللي مسموح تبقى مع الأمر من غير ما نعتبره جملة أكبر
+COMMAND_FILLERS = ("لي", "ليا", "من", "فضلك", "لو", "سمحت", "بسرعة", "دلوقتي",
+                   "حالا", "الان", "بقى", "يا", "كده", "شوية", "بس")
+
+
+def _fast_pure(text: str, name: str) -> bool:
+    """هل الكلام كله هو الأمر وبس؟
+
+    «افتح المتصفح» أمر، لكن «افتح المتصفح وابحث عن القطط» جملة أكبر: لو
+    نفّذنا النص الأول نبقى ضيّعنا نص الطلب. القاعدة: أي كلمة زيادة مش جزء
+    من الأمر ولا من كلمات الحشو، الكلام كله بيروح للموديل.
+    """
+    rest = text
+    for piece in (name,) + COMMAND_FILLERS + FAST_TRIGGERS:
+        rest = rest.replace(piece, " ")
+    # «ال» و«و» لوحدهم مش كلام زيادة
+    rest = " ".join(word for word in rest.split()
+                    if word not in ("ال", "و", "ب", "ل", "ف"))
+    return rest == ""
+
+
+def _fast_search(norm: str):
+    """بحث فوري من غير موديل: جوجل أو يوتيوب."""
+    text = norm
+    engine = "google"
+    for word in ("يوتيوب",):
+        if word in text:
+            engine = "youtube"
+            break
+    hit = ""
+    for word in SEARCH_WORDS:
+        word = _fast_norm(word)
+        if word and word in text:
+            hit = word
+            break
+    if not hit:
+        return None
+    query = text.split(hit, 1)[1]
+    for filler in SEARCH_FILLERS:
+        filler = _fast_norm(filler)
+        if filler:
+            query = query.replace(filler, " ")
+    query = " ".join(query.split()).strip(" ؟?!.")
+    if not query:
+        return "ببحث عن إيه؟ اكتب اللي عايز تدور عليه."
+    from urllib.parse import quote_plus
+
+    if engine == "youtube":
+        url = "https://www.youtube.com/results?search_query=" + quote_plus(query)
+        return _fast_open_site(url, "يوتيوب") + " ببحث عن «%s»." % query
+    url = "https://www.google.com/search?q=" + quote_plus(query)
+    return _fast_open_site(url, "جوجل") + " ببحث عن «%s»." % query
+
+
 def _fast_find(table, text: str):
     """بترجع السطر اللي اسمه موجود في الكلام، والأطول هو اللي بيكسب.
 
@@ -1563,6 +1626,369 @@ def _fast_find(table, text: str):
     return best
 
 
+# ============================================================================
+# جدول الأوامر الفورية (من غير موديل خالص)
+# كل سطر: (اسم، نمط، دالة). النمط بيتطابق مع الكلام بعد توحيد الحروف، وأول
+# سطر بيطابق هو اللي بيتنفذ. عايز تزوّد أمر؟ زوّد سطر هنا وخلاص.
+# ============================================================================
+FOLDERS = {
+    "سطح المكتب": "Desktop", "الديسكتوب": "Desktop", "ديسكتوب": "Desktop",
+    "التنزيلات": "Downloads", "التنزلات": "Downloads", "الداونلود": "Downloads",
+    "المستندات": "Documents", "الصور": "Pictures", "الموسيقي": "Music",
+    "الفيديوهات": "Videos", "الفيديو": "Videos",
+}
+SETTINGS_PAGES = {
+    "الصوت": "ms-settings:sound", "الشاشة": "ms-settings:display",
+    "الواي فاي": "ms-settings:network-wifi", "البلوتوث": "ms-settings:bluetooth",
+    "الطابعات": "ms-settings:printers", "الوقت": "ms-settings:dateandtime",
+    "التحديثات": "ms-settings:windowsupdate", "الاعدادات": "ms-settings:",
+}
+CLOSEABLE = ("notepad.exe", "mspaint.exe", "calc.exe", "CalculatorApp.exe",
+             "Taskmgr.exe", "cmd.exe", "chrome.exe", "msedge.exe", "firefox.exe")
+
+
+def _fast_run(args, timeout: int = 40):
+    """بتنفّذ أمر ويندوز وترجع (نجح؟، الناتج)."""
+    if os.name != "nt":
+        return False, "ده بيشتغل على ويندوز بس."
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                                encoding="utf-8", errors="replace",
+                                creationflags=CREATE_NO_WINDOW)
+    except Exception as exc:                       # noqa: BLE001
+        return False, "%s: %s" % (type(exc).__name__, exc)
+    output = ((result.stdout or "") + (result.stderr or "")).strip()
+    return result.returncode == 0, output
+
+
+def _fast_ps(script: str, timeout: int = 40):
+    """بتنفّذ سطر PowerShell مخفي."""
+    return _fast_run(["powershell", "-NoProfile", "-NonInteractive",
+                      "-ExecutionPolicy", "Bypass", "-Command", script], timeout)
+
+
+def _fast_folder(name: str):
+    """بترجع مسار فولدر معروف من اسمه، أو None."""
+    key = _fast_norm(name or "").strip()
+    for spoken, real in FOLDERS.items():
+        if _fast_norm(spoken) == key:
+            return Path.home() / real
+    return None
+
+
+def _fast_path(text: str):
+    """مسار من الكلام: فولدر معروف، أو مسار مكتوب، أو ملف في البيت."""
+    text = (text or "").strip().strip('"').strip("'")
+    folder = _fast_folder(text)
+    if folder is not None:
+        return folder
+    if not text:
+        return None
+    guess = Path(os.path.expandvars(os.path.expanduser(text)))
+    return guess
+
+
+def _fast_open_path(path) -> str:
+    try:
+        if os.name != "nt":
+            return "ده بيشتغل على ويندوز بس."
+        os.startfile(str(path))
+        return "فتحت %s." % path
+    except Exception as exc:                       # noqa: BLE001
+        return "مقدرتش أفتح %s (%s)." % (path, type(exc).__name__)
+
+
+def _fast_mkdir(name: str, where: str = "") -> str:
+    base = _fast_path(where) if where else (Path.home() / "Desktop")
+    if base is None or not str(base):
+        base = Path.home() / "Desktop"
+    target = Path(base) / name.strip()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        log("fast mkdir: %s" % target)
+        return "عملت مجلد %s في %s." % (name.strip(), base)
+    except Exception as exc:                       # noqa: BLE001
+        return "مقدرتش أعمل المجلد (%s)." % type(exc).__name__
+
+
+def _fast_copy(src: str, dst: str, move: bool = False) -> str:
+    import shutil
+
+    source = _fast_path(src)
+    target = _fast_path(dst)
+    if source is None or target is None:
+        return "محتاج اسم المكانين."
+    try:
+        if not source.exists():
+            return "مفيش حاجة اسمها %s." % src.strip()
+        if target.is_dir():
+            target = target / source.name
+        if move:
+            shutil.move(str(source), str(target))
+            return "نقلت %s إلى %s." % (source.name, target.parent)
+        if source.is_dir():
+            shutil.copytree(str(source), str(target), dirs_exist_ok=True)
+        else:
+            shutil.copy2(str(source), str(target))
+        return "نسخت %s إلى %s." % (source.name, target.parent)
+    except Exception as exc:                       # noqa: BLE001
+        return "مقدرتش أنفّذ (%s)." % type(exc).__name__
+
+
+def _fast_rename(src: str, dst: str) -> str:
+    source = _fast_path(src)
+    if source is None or not source.exists():
+        return "مفيش حاجة اسمها %s." % src.strip()
+    target = source.parent / dst.strip()
+    try:
+        source.rename(target)
+        return "غيّرت الاسم لـ%s." % dst.strip()
+    except Exception as exc:                       # noqa: BLE001
+        return "مقدرتش أغيّر الاسم (%s)." % type(exc).__name__
+
+
+def _fast_list(path_text: str) -> str:
+    folder = _fast_path(path_text) if path_text.strip() else Path.home()
+    if folder is None or not folder.is_dir():
+        return "مفيش فولدر بالاسم ده."
+    try:
+        items = sorted(folder.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
+    except Exception as exc:                       # noqa: BLE001
+        return "مقدرتش أقرا الفولدر (%s)." % type(exc).__name__
+    if not items:
+        return "الفولدر %s فاضي." % folder.name
+    names = ["%s%s" % (item.name, "/" if item.is_dir() else "") for item in items[:25]]
+    more = "" if len(items) <= 25 else " (وفي %d غيرهم)" % (len(items) - 25)
+    return "في %s: %s%s" % (folder.name, "، ".join(names), more)
+
+
+def _fast_delete(path_text: str) -> str:
+    import shutil
+
+    target = _fast_path(path_text)
+    if target is None or not target.exists():
+        return "مفيش حاجة بالاسم ده."
+    try:
+        if target.is_dir():
+            shutil.rmtree(str(target))
+        else:
+            target.unlink()
+        return "مسحت %s." % target.name
+    except Exception as exc:                       # noqa: BLE001
+        return "مقدرتش أمسح (%s)." % type(exc).__name__
+
+
+def _fast_brightness(up: bool) -> str:
+    step = "+10" if up else "-10"
+    script = ("$b=(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness"
+              ").CurrentBrightness;"
+              "$n=[Math]::Max(0,[Math]::Min(100,$b%s));"
+              "(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods"
+              ").WmiSetBrightness(1,$n);$n") % step
+    ok, out = _fast_ps(script)
+    if ok and out.strip().isdigit():
+        return "السطوع بقى %s%%." % out.strip()
+    return "الشاشة دي مش بتقبل تغيير السطوع من هنا."
+
+
+def _fast_radio(which: str, on: bool) -> str:
+    """الواي فاي والبلوتوث: بنحاول نطفي/نشغّل، ولو محتاج صلاحية بنفتح الإعدادات."""
+    if which == "wifi":
+        state = "enabled" if on else "disabled"
+        ok, out = _fast_run(["netsh", "interface", "set", "interface",
+                             "name=Wi-Fi", "admin=" + state])
+        page = "ms-settings:network-wifi"
+        name = "الواي فاي"
+    else:
+        script = ("$r=Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue;"
+                  "if($r){$r | %{if('%s' -eq 'on'){Enable-PnpDevice -InstanceId $_.InstanceId"
+                  " -Confirm:$false}else{Disable-PnpDevice -InstanceId $_.InstanceId"
+                  " -Confirm:$false}};'ok'}else{'none'}") % ("on" if on else "off")
+        ok, out = _fast_ps(script)
+        page = "ms-settings:bluetooth"
+        name = "البلوتوث"
+    if ok and "ok" in (out or ""):
+        return ("شغّلت %s." if on else "قفلت %s.") % name
+    try:
+        os.startfile(page)
+    except Exception:
+        pass
+    return ("محتاج صلاحية أدمن عشان أشغّل %s، ففتحتلك الإعدادات." % name) if on else (
+        "محتاج صلاحية أدمن عشان أقفل %s، ففتحتلك الإعدادات." % name)
+
+
+def _fast_screenshot() -> str:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = Path.home() / "Pictures" / ("shot-%s.png" % stamp)
+    script = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+              "$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;"
+              "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
+              "$g=[System.Drawing.Graphics]::FromImage($bmp);"
+              "$g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);"
+              "$bmp.Save('%s');'done'") % str(target).replace("'", "''")
+    ok, out = _fast_ps(script)
+    if ok and "done" in (out or ""):
+        return "خدت سكرين شوت وحفظته في %s." % target
+    return "مقدرتش آخد سكرين شوت."
+
+
+def _fast_close_all() -> str:
+    closed = 0
+    for process in CLOSEABLE:
+        ok, _out = _fast_run(["taskkill", "/IM", process, "/F"], timeout=15)
+        if ok:
+            closed += 1
+    if closed:
+        return "قفلت %d برنامج." % closed
+    return "مفيش برامج من اللي أعرفها مفتوحة."
+
+
+def _fast_info(what: str) -> str:
+    now = time.localtime()
+    if what == "time":
+        return "الساعة %s." % time.strftime("%I:%M %p", now).replace("AM", "ص").replace("PM", "م")
+    if what == "date":
+        days = ("الاتنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت", "الحد")
+        return "النهارده %s %s." % (days[now.tm_wday], time.strftime("%d/%m/%Y", now))
+    if what == "battery":
+        ok, out = _fast_ps("(Get-CimInstance Win32_Battery).EstimatedChargeRemaining")
+        if ok and out.strip().isdigit():
+            return "البطارية %s%%." % out.strip()
+        return "مفيش بطارية في الجهاز ده."
+    try:
+        usage = shutil.disk_usage(str(Path.home().anchor or "C:\\"))
+        return "المساحة الفاضية %.1f جيجا من %.1f جيجا." % (
+            usage.free / 1e9, usage.total / 1e9)
+    except Exception:
+        return "مقدرتش أقرا المساحة."
+
+
+def _fast_rule_command(norm: str):
+    """الأوامر اللي في الجدول. بترجع رد أو None."""
+    import re as _re
+
+    def grab(pattern, text):
+        return _re.match(pattern, text)
+
+    # --- بحث: «ابحث عن» ممكن تيجي في نص الجملة («افتح المتصفح وابحث عن…»)
+    found = _fast_search(norm)
+    if found is not None:
+        return found
+
+    # --- إنشاء مجلد
+    m = grab(r"^(?:انشئ|اعمل|نشئ|عمل)\s+(?:مجلد|فولدر)\s+(?P<name>.+?)"
+             r"(?:\s+(?:علي|في|جوه)\s+(?P<where>سطح المكتب|الديسكتوب|ديسكتوب|"
+             r"التنزيلات|التنزلات|الداونلود|المستندات|الصور|الموسيقي|الفيديوهات))?$", norm)
+    if m:
+        return _fast_mkdir(m.group("name"), m.group("where") or "")
+
+    # --- نسخ ونقل وإعادة تسمية
+    m = grab(r"^(?:انسخ|انقل)\s+(?P<src>.+?)\s+(?:الي|في|علي|جوه)\s+(?P<dst>.+)$", norm)
+    if m:
+        return _fast_copy(m.group("src"), m.group("dst"),
+                          move=norm.startswith("انقل"))
+    m = grab(r"^(?:غير اسم|غيري اسم|غيّر اسم|سمي)\s+(?P<src>.+?)\s+"
+             r"(?:الي|ل|ب)\s*(?P<dst>.+)$", norm)
+    if m:
+        return _fast_rename(m.group("src"), m.group("dst"))
+
+    # --- ملفات فولدر
+    m = grab(r"^(?:اعرض|وريني|ايه|قولي)\s+(?:لي\s+)?(?:ملفات|محتويات)\s+"
+             r"(?:فولدر|مجلد)?\s*(?P<path>.*)$", norm)
+    if m:
+        return _fast_list(m.group("path"))
+    m = grab(r"^افتح\s+(?:فولدر|مجلد)\s+(?P<path>.+)$", norm)
+    if m:
+        return _fast_open_path(_fast_path(m.group("path")))
+
+    # --- مسح (بموافقة)
+    m = grab(r"^(?:امسح|احذف|شيل)\s+(?P<path>.+)$", norm)
+    if m:
+        target = _fast_path(m.group("path"))
+        if target is None:
+            return "محتاج اسم الحاجة اللي أمسحها."
+        command = "del \"%s\"" % target
+        needs, line = _needs_approval("rmdir \"%s\"" % target)
+        if needs and not _approval_allowed():
+            if not _ask_approval("حذف %s" % target, line or "ده بيمسح حاجة من الجهاز."):
+                return _REJECTED
+        return _fast_delete(m.group("path"))
+    if "سله المحذوفات" in norm or "سلة المحذوفات" in norm:
+        needs, line = _needs_approval("clear recycle bin")
+        if needs and not _approval_allowed():
+            if not _ask_approval("تفريغ سلة المحذوفات", line or "ده بيمسح كل اللي في السلة."):
+                return _REJECTED
+        ok, _out = _fast_ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue;'ok'")
+        return "فضّيت سلة المحذوفات." if ok else "مقدرتش أفضّي السلة."
+
+    # --- السطوع
+    m = grab(r"^(?P<dir>زود|علي|ارفع|كبر|قلل|وطي|نزل|صغر)\s+(?:ال)?سطوع$", norm)
+    if m:
+        return _fast_brightness(m.group("dir") in ("زود", "علي", "ارفع", "كبر"))
+
+    # --- الواي فاي والبلوتوث
+    m = grab(r"^(?P<dir>شغل|افتح|اقفل|اطفي|قفل)\s+(?:ال)?(?P<what>واي فاي|wifi|بلوتوث)$", norm)
+    if m:
+        on = m.group("dir") in ("شغل", "افتح")
+        which = "wifi" if "واي" in m.group("what") or "wifi" in m.group("what") else "bt"
+        return _fast_radio(which, on)
+
+    # --- الشاشة والسكرين شوت
+    if grab(r"^(?:اقفل|قفل)\s+(?:ال)?شاشه$", norm):
+        ok, _out = _fast_run(["rundll32.exe", "user32.dll,LockWorkStation"])
+        return "قفلت الشاشة." if ok else "مقدرتش أقفل الشاشة."
+    if grab(r"^(?:سكرين شوت|صور الشاشه|خد لقطه|لقطه شاشه)", norm):
+        return _fast_screenshot()
+
+    # --- قفل الجهاز وإعادة التشغيل والنوم (بموافقة)
+    m = grab(r"^(?:اقفل|اطفي|سكر)\s+(?:ال)?(?:جهاز|كمبيوتر)$", norm)
+    if m:
+        needs, line = _needs_approval("shutdown /s")
+        if needs and not _approval_allowed():
+            if not _ask_approval("قفل الجهاز", line or "ده هيقفل الجهاز."):
+                return _REJECTED
+        ok, _out = _fast_run(["shutdown", "/s", "/t", "0"])
+        return "بقفل الجهاز." if ok else "مقدرتش أقفل الجهاز."
+    if grab(r"^(?:اعيد|عيد)\s+تشغيل(?:\s+(?:ال)?جهاز)?$", norm):
+        needs, line = _needs_approval("shutdown /r")
+        if needs and not _approval_allowed():
+            if not _ask_approval("إعادة تشغيل الجهاز", line or "ده هيعيد تشغيل الجهاز."):
+                return _REJECTED
+        ok, _out = _fast_run(["shutdown", "/r", "/t", "0"])
+        return "بعيد تشغيل الجهاز." if ok else "مقدرتش أعيد التشغيل."
+    if grab(r"^(?:نام|نوم|سبات)$", norm):
+        ok, _out = _fast_run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
+        return "بنوّم الجهاز." if ok else "مقدرتش أنيم الجهاز."
+
+    # --- اقفل كل البرامج
+    if grab(r"^(?:اقفل|قفل)\s+كل\s+(?:ال)?برامج$", norm):
+        return _fast_close_all()
+
+    # --- إعدادات
+    m = grab(r"^افتح\s+(?:اعدادات|إعدادات)\s+(?P<what>.+)$", norm)
+    if m:
+        what = m.group("what").strip()
+        page = None
+        for name, uri in SETTINGS_PAGES.items():
+            if _fast_norm(name) in what:
+                page = uri
+                break
+        if page:
+            return _fast_open_app(page, "إعدادات " + what)
+
+    # --- معلومات
+    if (grab(r"^(?:ال)?ساعه\s+كام", norm) or grab(r"^كام\s+(?:ال)?ساعه", norm)
+            or norm in ("الوقت", "الوقت كام", "الساعه")):
+        return _fast_info("time")
+    if grab(r"^(?:ال)?تاريخ\s+كام", norm) or norm == "التاريخ":
+        return _fast_info("date")
+    if grab(r"^(?:ال)?بطاريه\s+كام", norm) or "البطاريه" in norm:
+        return _fast_info("battery")
+    if grab(r"^(?:ال)?مساحه\s+(?:الفاضيه|الفضاء)?\s*كام", norm) or "مساحه فاضيه" in norm:
+        return _fast_info("space")
+    return None
+
+
 def _fast_command(text: str):
     """بترجع رد جاهز لو الأمر من الأوامر المعروفة، أو None لو لازم الموديل.
 
@@ -1572,10 +1998,15 @@ def _fast_command(text: str):
     if not norm:
         return None
 
+    # 0) جدول الأوامر الفورية: بحث، مجلدات، ملفات، نظام، إعدادات، معلومات
+    answer = _fast_rule_command(norm)
+    if answer is not None:
+        return answer
+
     # 1) قفل برنامج
     if any(word in norm for word in ("اقفل", "قفل", "سكر")):
         row = _fast_find(FAST_APPS, norm)
-        if row:
+        if row and _fast_pure(norm, _fast_norm(row[0])):
             return _fast_close_app(row[3], row[1])
 
     # 2) فتح موقع أو برنامج (قبل الصوت، عشان "افتح يوتيوب وشغل حاجة صوت"
@@ -1586,12 +2017,13 @@ def _fast_command(text: str):
     for row in FAST_APPS:
         if _fast_norm(row[0]) == norm:
             return _fast_open_app(row[2], row[1])
+    # «افتح المتصفح على تيك توك» مش أمر بسيط، بس اسم الموقع فيه: بنكمّل للموديل
     if any(word in norm for word in ("افتح", "فتح", "شغل", "وريني", "روح", "ادخل")):
         row = _fast_find(FAST_SITES, norm)
-        if row:
+        if row and _fast_pure(norm, _fast_norm(row[0])):
             return _fast_open_site(row[2], row[1])
         row = _fast_find(FAST_APPS, norm)
-        if row:
+        if row and _fast_pure(norm, _fast_norm(row[0])):
             return _fast_open_app(row[2], row[1])
         link = re.search(r"((?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s]*)?)", norm)
         if link and "." in link.group(1):
@@ -1989,7 +2421,11 @@ APPROVAL_WAIT = 120.0
 # ------------------------------------------------- الشريط العايم (الحالة)
 # شريط صغير فوق كل حاجة، مابياخدش فوكس ومابيقطعش الكتابة، بيتسحب بالماوس،
 # وفيه زرار وقف بنفس مسار الإلغاء. سطر واحد يفتح ويقفل.
-PILL = True
+PILL = False          # الشريط العايم اتقفل دلوقتي (شكله مش عاجبه). True يرجّعه.
+
+# الصوت كله (الاستماع، المايك، موديل العربي، فحص الصوت) بيتفتح من السطر ده.
+# مقفول دلوقتي: البرنامج بيشتغل بالكتابة والهوت كي. True يرجّعه زي ما كان.
+VOICE = False
 PILL_POS_FILE = "pill_pos.txt"
 _pill = {"root": None, "ready": False, "closed": False}
 
@@ -4571,6 +5007,8 @@ def _voice_check_loop() -> None:
 
 def _wake_start() -> bool:
     """بتشغّل الاستماع (عند فتح البرنامج، أو لما تدوس شغّل بعد قف)."""
+    if not VOICE:
+        return False
     with _lock:
         wake = _state.setdefault("wake", {})
         if wake.get("status") in ("installing", "listening", "preparing"):
@@ -4594,6 +5032,9 @@ def _wake_start() -> bool:
 
 def _wake_autostart() -> None:
     """الاستماع بيشتغل لوحده أول ما البرنامج يفتح، مفيش زرار بيشغّله."""
+    if not VOICE:
+        log("wake: off (VOICE = False)")
+        return
     # بنستنى فحص التحديث يخلص، عشان ما نبقاش بننزّل وقت إعادة التشغيل
     if not _update_check_done.wait(25):
         log("wake: update check took too long, starting anyway")
@@ -5448,8 +5889,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, snapshot())
             return
+        elif path == "/api/why" and not VOICE:
+            self._json(200, {"ok": True, "line": "", "listening": False,
+                             "details": [], "status": "off"})
+            return
         elif path == "/api/why":
             self._json(200, _voice_check(force=True))
+        elif path == "/api/wake/start" and not VOICE:
+            self._json(409, {"error": "الاستماع مقفول دلوقتي."})
+            return
         elif path == "/api/wake/start":
             if not _wake_start():
                 self._json(409, {"error": "الاستماع شغال بالفعل."})
@@ -5807,7 +6255,8 @@ def main() -> int:
     threading.Thread(target=_prepare_setup, daemon=True).start()
     if not _state.get("fatal"):
         threading.Thread(target=_wake_autostart, daemon=True).start()
-        threading.Thread(target=_voice_check_loop, daemon=True).start()
+        if VOICE:
+            threading.Thread(target=_voice_check_loop, daemon=True).start()
     threading.Thread(target=_esc_hotkey, daemon=True).start()
     _pill_start()
     _tray_start()
