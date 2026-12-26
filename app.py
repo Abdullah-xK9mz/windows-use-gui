@@ -763,6 +763,21 @@ def snapshot() -> dict:
 
 
 _batch_stop = threading.Event()
+# فحص المكتبات والمفتاح بيشتغل في الخلفية بعد ما الصفحة تفتح، والعلامة دي
+# بتخلّي الصفحة تعرف إنه لسه شغال (بتظهر "بجهّز…").
+_setup_done = threading.Event()
+
+
+def _prepare_setup() -> None:
+    """فحص المكتبات والمفتاح، في الخلفية، من غير ما يعطّل فتح الصفحة."""
+    try:
+        _refresh_key_state()
+    except Exception as exc:                       # noqa: BLE001
+        log("setup check failed: %s: %s" % (type(exc).__name__, exc))
+    finally:
+        with _lock:
+            _state["preparing"] = False
+        _setup_done.set()
 
 
 def _parse_batch(text: str):
@@ -1380,6 +1395,9 @@ def _run_planned(task: str):
 
 def _run_model_task(task: str, mode: str, model: str, thinking=NO_THINKING):
     """الطريق القديم: الموديل والأداة. بترجع (الرد، الخطأ، التفاصيل)."""
+    # لو حد كتب مهمة في أول ثانية قبل ما فحص المكتبات يخلص، بنستناه شوية
+    if not _setup_done.wait(20):
+        log("setup check is still running, going ahead with the task")
     answer = ""
     error = ""
     detail = ""
@@ -3248,8 +3266,6 @@ def main() -> int:
         log("startup failed: index.html missing")
         return 1
 
-    _refresh_key_state()
-
     if _already_running(PORT):
         url = "http://%s:%d/" % (HOST, PORT)
         log("already running, opening the page only")
@@ -3279,6 +3295,8 @@ def main() -> int:
         return 1
 
     _server_port["port"] = port
+    with _lock:
+        _state["preparing"] = True       # الصفحة بتقراها وتكتب "بجهّز…"
     url = "http://%s:%d/" % (HOST, port)
     print("windows-use GUI is running at: %s" % url)
     print("Leave this window open. Close it to stop the app.")
@@ -3289,10 +3307,13 @@ def main() -> int:
     threading.Thread(target=_auto_update_boot, args=(server,), daemon=True).start()
     threading.Thread(target=_auto_update_loop, args=(server,), daemon=True).start()
 
-    _wake_autostart()
+    # كل حاجة تقيلة بتشتغل في الخلفية بعد ما السيرفر بقى شغال، والصفحة
+    # بتفتح على طول وبتحدّث نفسها لوحدها وهي بتجهّز.
+    threading.Thread(target=_prepare_setup, daemon=True).start()
+    threading.Thread(target=_wake_autostart, daemon=True).start()
 
     if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
-        threading.Timer(0.8, lambda: _open_browser(url)).start()
+        threading.Timer(0.3, lambda: _open_browser(url)).start()
 
     try:
         server.serve_forever()

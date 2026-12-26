@@ -256,6 +256,8 @@
   }
   .waketiming{margin-top:4px;font-size:11.5px;color:var(--muted);unicode-bidi:plaintext}
   .wakestate.follow{background:#e8f4f2;border-color:#b9dcd7;color:var(--accent-dark);font-weight:700}
+  .bootnote{margin:10px 0 0;padding:9px 12px;border-radius:10px;background:#eef4fb;
+    border:1px solid #cfdff2;color:#2c5480;font-size:12.5px;unicode-bidi:plaintext}
   .slownote{margin:10px 0 0;padding:9px 12px;border-radius:10px;background:#fff6e6;
     border:1px solid #f2dcb3;color:#8a5b12;font-size:12.5px;unicode-bidi:plaintext}
   .updatenote{
@@ -435,6 +437,7 @@
     <span id="elapsed" class="elapsed">0:00</span>
   </div>
   <div id="slowNote" class="slownote hidden"></div>
+  <div id="bootNote" class="bootnote">بجهّز… الصفحة جاهزة، والمكتبات والاستماع بيتظبطوا في الخلفية.</div>
 
   <div id="logBar" class="logbar hidden">
     <button id="clearLog" class="logclear" type="button">مسح السجل</button>
@@ -460,6 +463,7 @@
   var micNote = document.getElementById('micNote');
   var statusEl = document.getElementById('status');
   var slowNoteEl = document.getElementById('slowNote');
+  var bootNoteEl = document.getElementById('bootNote');
   var statusText = document.getElementById('statusText');
   var elapsedEl = document.getElementById('elapsed');
   var logEl = document.getElementById('log');
@@ -756,6 +760,8 @@
     updateAddButton();
     if (needsKey && !keyNewEl.childElementCount) makeInputRow();
 
+    var booting = !!s.preparing || bootTries > 0;
+    bootNoteEl.classList.toggle('hidden', !booting);
     var slow = s.slow || '';
     slowNoteEl.textContent = slow;
     slowNoteEl.classList.toggle('hidden', !slow);
@@ -793,11 +799,23 @@
     });
   }
 
+  var bootTries = 0;
   function refresh() {
     fetch('/api/state', {cache: 'no-store'})
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (s) { if (s) applyState(s); })
-      .catch(function () {});
+      .then(function (s) {
+        if (!s) throw new Error('no state');
+        bootTries = 0;
+        applyState(s);
+      })
+      .catch(function () {
+        // السيرفر لسه بيفتح: بنحاول تاني بسرعة بدل ما نستنى ثانية كاملة
+        if (bootTries < 60) {
+          bootTries += 1;
+          bootNoteEl.classList.remove('hidden');
+          setTimeout(refresh, 250);
+        }
+      });
   }
 
   function autogrow() {
