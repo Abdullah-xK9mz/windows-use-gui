@@ -938,6 +938,16 @@
     }
     sendBtn.disabled = !!setupError || running;
 
+    // Ctrl+Shift+Space من أي مكان: بيفتح الجلسة ويفوّس على خانة الطلب
+    var sessionOpen = !!(s.session && s.session.open);
+    if (sessionOpen && !lastSessionOpen) {
+      try { taskEl.focus(); } catch (err) {}
+      try { taskEl.scrollIntoView({block: 'center'}); } catch (err) {}
+    } else if (!sessionOpen && lastSessionOpen) {
+      try { taskEl.blur(); } catch (err) {}
+    }
+    lastSessionOpen = sessionOpen;
+
     // موافقة قبل أي خطوة مهمة: سطر واحد بالمصري و«نعم»/«لأ»
     var approval = s.approval && s.approval.pending ? s.approval.pending : null;
     if (approval) {
@@ -983,6 +993,7 @@
 
   var bootTries = 0;
   var offlineTries = 0;
+  var lastSessionOpen = false;
 
   // لو النسخة الجديدة فتحت على بورت تاني (لأن القديمة كانت لسه بتقفل)،
   // بنلاقيها ونروحلها بدل ما الصفحة تفضل تقول مش شغال.
