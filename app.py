@@ -1645,6 +1645,27 @@ def _shorten(text: str, limit: int = 700) -> str:
     return text[:limit] + "…"
 
 
+# قبل ما ننفذ أمر من الموديل، بنعرضه في الصفحة كام ثانية: «هيعمل: …».
+# ده بيوري المستخدم اللي هيحصل قبل ما يحصل، ويقدر يوقفه بـEsc أو بزر الإلغاء.
+PREVIEW_SECONDS = 2.0
+
+
+def _preview(command: str) -> bool:
+    """بترجع True لو المستخدم لغى وهو شايف الأمر."""
+    until = time.time() + PREVIEW_SECONDS
+    with _lock:
+        _state["preview"] = {"command": command, "until": until}
+    try:
+        while time.time() < until:
+            if _cancel["event"].is_set():
+                return True
+            time.sleep(0.05)
+        return False
+    finally:
+        with _lock:
+            _state["preview"] = None
+
+
 # علامة إن الأمر اتلغى في النص، عشان _run_task تعرف تسيب الحالة زي ما زرار
 # الإلغاء كتبها بدل ما تكتب نتيجة.
 _CANCELLED = object()
@@ -1659,6 +1680,8 @@ def _run_planned(task: str):
         return None, False, error or "مش قادر أحدد الأمر."
     if _plan_is_blocked(command):
         return "الأمر اللي طلع خطر على الجهاز، فمش هنفذه: %s" % _shorten(command, 160), False, ""
+    if _preview(command):
+        return _CANCELLED, False, ""
     started = time.time()
     ok, output = _run_command(command)
     if ok is None:                     # المستخدم لغى وهو شغال
@@ -3670,6 +3693,32 @@ def _instance_lock():
     return None
 
 
+def _esc_hotkey() -> None:
+    """Esc بيوقف المهمة حتى لو الصفحة مش في المقدمة (ويندوز بس).
+
+    RegisterHotKey من غير أي مكتبة زيادة؛ لو فشل (مفتاح محجوز مثلًا) بنكمل
+    عادي، والصفحة نفسها فيها Esc كمان لما تكون في المقدمة.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        if not user32.RegisterHotKey(None, 1, 0, 0x1B):   # 0x1B = Esc
+            log("esc hotkey: already taken")
+            return
+        log("esc hotkey: registered")
+        message = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) != 0:
+            if message.message == 0x0312:                 # WM_HOTKEY
+                log("esc hotkey pressed")
+                cancel_task()
+    except Exception as exc:                              # noqa: BLE001
+        log("esc hotkey failed: %s" % exc)
+
+
 def _launch_new_instance() -> None:
     """بيفتح نسخة جديدة من البرنامج بنفس البايثون اللي شغال بيه دلوقتي."""
     env = dict(os.environ)
@@ -4011,6 +4060,7 @@ def main() -> int:
     # بتفتح على طول وبتحدّث نفسها لوحدها وهي بتجهّز.
     threading.Thread(target=_prepare_setup, daemon=True).start()
     threading.Thread(target=_wake_autostart, daemon=True).start()
+    threading.Thread(target=_esc_hotkey, daemon=True).start()
 
     if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
         threading.Timer(0.3, lambda: _open_browser(url)).start()
