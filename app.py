@@ -1669,6 +1669,70 @@ APPROVAL_RULES = (
      "هيبعت رسالة"),
 )
 APPROVAL_WAIT = 120.0
+
+# ---------------------------------------------------------------- المؤشر
+# المؤشر الأزرق اللي بيقف على مكان الحركة قبلها. سطر واحد يفتح ويقفل:
+# لو عمل أي مشكلة على جهازه، خليها False وخلص. مش بيتشغّل غير على ويندوز.
+POINTER = True
+POINTER_SECONDS = 0.6
+POINTER_SOURCE = r'''
+import sys
+import tkinter as tk
+
+x, y, seconds = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])
+size = 46
+root = tk.Tk()
+root.overrideredirect(True)
+root.attributes("-topmost", True)
+root.attributes("-transparentcolor", "magenta")
+root.attributes("-alpha", 0.95)
+root.geometry("%dx%d+%d+%d" % (size, size, x - size // 2, y - size // 2))
+canvas = tk.Canvas(root, width=size, height=size, bg="magenta", highlightthickness=0)
+canvas.pack()
+canvas.create_oval(4, 4, size - 4, size - 4, outline="#1a73e8", width=3)
+canvas.create_oval(size // 2 - 3, size // 2 - 3, size // 2 + 3, size // 2 + 3,
+                   fill="#1a73e8", outline="")
+root.after(int(seconds * 1000), root.destroy)
+root.mainloop()
+'''
+
+
+def _pointer_show(x: int, y: int) -> bool:
+    """بيرسم دايرة زرقا على (x, y) لمدة قصيرة، في عملية لوحدها.
+
+    أي مشكلة هنا مابتوقفش المهمة: بنسجّل ونكمل.
+    """
+    if not POINTER or os.name != "nt":
+        return False
+    try:
+        subprocess.Popen([sys.executable, "-c", POINTER_SOURCE,
+                          str(int(x)), str(int(y)), str(POINTER_SECONDS)],
+                         creationflags=CREATE_NO_WINDOW, close_fds=True)
+        log("pointer: shown at %d,%d" % (int(x), int(y)))
+        return True
+    except Exception as exc:                       # noqa: BLE001
+        log("pointer: failed (%s)" % exc)
+        return False
+
+
+def _pointer_at_focus() -> bool:
+    """لما مفيش إحداثيات من الأداة: دايرة في نص النافذة اللي في المقدمة."""
+    if not POINTER or os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        window = user32.GetForegroundWindow()
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(window, ctypes.byref(rect)):
+            return False
+        return _pointer_show((rect.left + rect.right) // 2,
+                             (rect.top + rect.bottom) // 2)
+    except Exception as exc:                       # noqa: BLE001
+        log("pointer: focus failed (%s)" % exc)
+        return False
 _approval = {"mode": "ask", "granted": False, "pending": None, "answer": None,
              "event": threading.Event()}
 
@@ -1756,6 +1820,7 @@ def _run_planned(task: str):
         return None, False, error or "مش قادر أحدد الأمر."
     if _plan_is_blocked(command):
         return "الأمر اللي طلع خطر على الجهاز، فمش هنفذه: %s" % _shorten(command, 160), False, ""
+    _pointer_at_focus()
     needs, line = _needs_approval(command)
     if needs and not _approval_allowed():
         if not _ask_approval(command, line):
