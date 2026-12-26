@@ -809,6 +809,7 @@ def snapshot() -> dict:
     else:
         elapsed = 0
     data["elapsed"] = int(elapsed)
+    data["fatal"] = str(_state.get("fatal") or "")
     return data
 
 
@@ -1260,6 +1261,10 @@ FAST_APPS = (
      "chrome.exe|msedge.exe|firefox.exe"),
     ("الكاميرا", "الكاميرا", "microsoft.windows.camera:", "WindowsCamera.exe"),
     ("التنزيلات", "مجلد التنزيلات", "shell:Downloads", ""),
+    ("التنزلات", "مجلد التنزيلات", "shell:Downloads", ""),
+    ("تنزيلات", "مجلد التنزيلات", "shell:Downloads", ""),
+    ("الداونلود", "مجلد التنزيلات", "shell:Downloads", ""),
+    ("داونلود", "مجلد التنزيلات", "shell:Downloads", ""),
     ("داونلودز", "مجلد التنزيلات", "shell:Downloads", ""),
     ("المستندات", "مجلد المستندات", "shell:Personal", ""),
     ("الصور", "مجلد الصور", "shell:My Pictures", ""),
@@ -1662,6 +1667,17 @@ PLAN_BLOCKED = ("format ", "format.com", "diskpart", "bcdedit", "vssadmin",
                 "rmdir /s /q c:", "cipher /w", "reg delete hklm\\sam")
 
 
+PLAN_BUSY_RETRIES = 2
+PLAN_BUSY_WAIT = (1.5, 3.0)
+
+
+def _is_busy_error(text: str) -> bool:
+    """الموديل مشغول (503/overloaded)، مش مفتاح غلط ولا حصة خلصت."""
+    low = (text or "").lower()
+    return any(hint in low for hint in ("503", "unavailable", "overloaded",
+                                        "try again", "service busy", "deadline"))
+
+
 def _plan_command(task: str):
     """نداء موديل واحد. بترجع (الأمر، احتاج خطوات كتير، رسالة الخطأ)."""
     keys = _read_keys()
@@ -1680,9 +1696,28 @@ def _plan_command(task: str):
             except Exception as exc:
                 last_error = "%s: %s" % (type(exc).__name__, exc)
                 log("planner failed on %s (%s)" % (model, last_error[:160]))
-                if _is_quota_error(last_error) or _is_model_error(last_error):
+                if _is_busy_error(last_error):
+                    # الموديل مشغول: بنستنى ثانية ونص ونجرب تاني قبل ما
+                    # ننزل للوب البطيء (اللي بياخد 40 ثانية).
+                    for wait in PLAN_BUSY_WAIT[:PLAN_BUSY_RETRIES]:
+                        log("planner busy, retrying in %.1fs" % wait)
+                        time.sleep(wait)
+                        try:
+                            client = genai.Client(api_key=key)
+                            response = client.models.generate_content(
+                                model=model, contents=PLAN_PROMPT.replace("{task}", task))
+                            text = (getattr(response, "text", "") or "").strip()
+                            break
+                        except Exception as again:      # noqa: BLE001
+                            last_error = "%s: %s" % (type(again).__name__, again)
+                            log("planner retry failed (%s)" % last_error[:160])
+                            text = ""
+                    else:
+                        continue
+                elif _is_quota_error(last_error) or _is_model_error(last_error):
                     continue
-                return "", False, last_error
+                else:
+                    return "", False, last_error
             line = ""
             for candidate in text.splitlines():
                 candidate = _plan_clean(candidate)
@@ -2638,7 +2673,9 @@ _fix_stdio()
 
 SAMPLE_RATE = 16000
 FRAME_SECONDS = 0.08
-FOLLOWUP_SECONDS = 10.0      # نافذة المتابعة: تقدر تكمل كلامك من غير الاسم
+FOLLOWUP_SECONDS = 6.0       # نافذة المتابعة: تقدر تكمل كلامك من غير الاسم
+FOLLOW_MIN_SPEECH = 1.5      # أقل كلام حقيقي في المتابعة («اه» مش طلب)
+FOLLOW_MIN_WORDS = 2         # وأقل عدد كلمات في اللي الموديل الصغير سمعه
 BUSY_WAIT_SECONDS = 40.0     # لو البرنامج لسه بينفّذ، نستنى الطلب يخلص
 FRAME = int(SAMPLE_RATE * FRAME_SECONDS)
 WAKE_THRESHOLD = 0.5
@@ -2678,11 +2715,13 @@ WAKE_GRAMMAR = ("يا اينو", "ياينو")
 WAKE_FORMS = tuple("".join(form.split()) for form in WAKE_GRAMMAR) + (
     "يعينو", "يعينه", "اينو", "اينه")
 # «عيني» كلمة عادية في المصري، فبنقبلها لوحدها بثقة أعلى ومعاها كلام.
-WAKE_SOFT_FORMS = ("عيني", "عينه", "عينو")
+# «عيني» و«عينه» كلام مصري عادي جدًا («يا عيني»)، فمابقوش يقبلوا لوحدهم
+# خالص: بقوا بس جزء من «يا اينو» لو الموديل سمعها كلمة تانية بعد «يا».
+WAKE_SOFT_FORMS = ()
 # أول كلمة في الجملة المسموح بعدها بالاسم
 WAKE_HEADS = ("يا", "ياه", "هيا", "هي")
 # تاني كلمة لو الاسم اتقسم على كلمتين
-WAKE_SECONDS = ("اينو", "اينه", "انو", "انه", "ينو", "ينه", "عينو", "عينه")
+WAKE_SECONDS = ("اينو", "اينه", "انو", "انه", "ينو", "ينه")
 WAKE_CONF = 0.35              # أقل ثقة لكلمة من كلمات الاسم (اتقاست: 0.39-1.0)
 WAKE_CONF_SOFT = 0.45         # «عيني» وحدها محتاجة ثقة أعلى
 
@@ -2715,11 +2754,9 @@ def wake_gate(info: dict) -> bool:
         return False
     if first in WAKE_FORMS and conf_first >= WAKE_CONF:
         return True
-    if first in WAKE_SOFT_FORMS and conf_first >= WAKE_CONF_SOFT and len(words) >= 2:
-        return True
     if first in WAKE_HEADS and len(words) >= 2:
         second, conf_second = wake_norm(words[1][0]), words[1][1]
-        if conf_first < WAKE_CONF or conf_second < WAKE_CONF:
+        if conf_first < WAKE_CONF or conf_second < WAKE_CONF_SOFT:
             return False
         if second in WAKE_SECONDS:
             return True
@@ -2761,8 +2798,12 @@ def listen_args():
     return parser.parse_args()
 
 
-def post_voice(port: int, data: bytes, text: str) -> None:
-    """بيبعت التسجيل نفسه للبرنامج، ومعاه اللي الموديل الصغير سمعه."""
+def post_voice(port: int, data: bytes, text: str) -> bool:
+    """بيبعت التسجيل نفسه للبرنامج، ومعاه اللي الموديل الصغير سمعه.
+
+    بترجّع True بس لو البرنامج قبل الطلب فعلًا وبدأ ينفذه. نافذة المتابعة
+    بتتفتح على النتيجة دي، مش على أي صوت اتسجل.
+    """
     import base64
 
     payload = json.dumps({"audio": base64.b64encode(data).decode("ascii"),
@@ -2778,9 +2819,16 @@ def post_voice(port: int, data: bytes, text: str) -> None:
     while True:
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
-                response.read()
+                body = response.read()
             say("بعتت التسجيل للبرنامج.")
-            return
+            try:
+                answer = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                answer = {}
+            if not isinstance(answer, dict) or answer.get("error"):
+                return False
+            return str(answer.get("status") or "") in ("running", "preview", "waiting")
+
         except urllib.error.HTTPError as exc:
             if exc.code == 409 and time.time() < deadline:
                 if not told_busy:
@@ -2792,10 +2840,10 @@ def post_voice(port: int, data: bytes, text: str) -> None:
                 say("فيه مهمة شغالة، فسبت دي.")
             else:
                 say("البرنامج رفض المهمة (%s)." % exc.code)
-            return
+            return False
         except Exception:
             say("مش قادر أوصل للبرنامج.")
-            return
+            return False
 
 
 def _command_text(final: dict) -> str:
@@ -2908,6 +2956,7 @@ def main() -> int:
     detect_count = 0
     follow_until = 0.0
     follow_on = False
+    follow_capture = False       # التسجيل الحالي جاي من نافذة المتابعة؟
     loud_run = 0
     started_at = 0.0
     gate_ok = False          # الاسم اتأكد في النسخة النهائية؟
@@ -2940,6 +2989,7 @@ def main() -> int:
                         loud_run = 0
                         speech_frames = 0
                         gate_ok = True       # نافذة المتابعة مش محتاجة الاسم
+                        follow_capture = True
                         preroll.clear()
                         started_at = now - recorded_for
                     continue
@@ -2971,6 +3021,7 @@ def main() -> int:
                 detect_count += 1
                 if hit:
                     speaking = True
+                    follow_capture = False
                     frames = list(preroll) or [block]
                     preroll_len = len(frames)
                     speech_frames = 0
@@ -3003,6 +3054,7 @@ def main() -> int:
 
             speaking = False
             record_done = time.time()
+            was_followup = follow_capture
             if recorded_for < MIN_SECONDS:
                 say("مفيش كلام، بسمع تاني.")
                 frames = []
@@ -3015,6 +3067,19 @@ def main() -> int:
                 frames = []
                 gate_ok = False
                 continue
+            if follow_capture:
+                heard_words = len(_command_text(last_final).split())
+                if speech_for < FOLLOW_MIN_SPEECH or heard_words < FOLLOW_MIN_WORDS:
+                    # «اه» و«اضي» و«البرنامج» مش طلبات: بنسيبها في صمت
+                    frames = []
+                    gate_ok = False
+                    follow_capture = False
+                    follow_until = 0.0
+                    if follow_on:
+                        follow_on = False
+                        say("@@follow@@ off")
+                    continue
+                follow_capture = False
             if mode == "arabic" and not gate_ok:
                 # الكلام مش بادئ بكلمة التنبيه: بيترمي في صمت، مفيش كارت
                 # ومفيش نافذة متابعة.
@@ -3025,7 +3090,7 @@ def main() -> int:
             gate_ok = False
             vosk_text = _command_text(last_final)
             say("بعتت التسجيل للبرنامج.")
-            post_voice(args.port, data, vosk_text)
+            accepted = post_voice(args.port, data, vosk_text)
             posted = time.time()
             # الأرقام بالملي ثانية: تسجيل، إرسال، ومتوسط كلفة فحص الاسم لكل
             # إطار (عشان نعرف لو الفحص نفسه هو البطء).
@@ -3037,12 +3102,17 @@ def main() -> int:
                    0,
                    (posted - record_done) * 1000.0,
                    wake_ms, len(data)))
-            follow_until = time.time() + FOLLOWUP_SECONDS
-            if not follow_on:
+            # نافذة المتابعة: بس لو البرنامج قبل الطلب فعلًا، وبس لو الطلب
+            # نفسه جاي بعد الاسم (مفيش سلسلة: متابعة ورا متابعة).
+            if accepted and not was_followup:
+                follow_until = time.time() + FOLLOWUP_SECONDS
+            else:
+                follow_until = 0.0
+            if follow_until and not follow_on:
                 follow_on = True
                 say("@@follow@@ on")
                 say("بسمعك… قول طلبك على طول من غير الاسم (%d ثانية)." % int(FOLLOWUP_SECONDS))
-            else:
+            elif follow_until:
                 say("بسمعك… (%d ثانية)." % int(FOLLOWUP_SECONDS))
     except KeyboardInterrupt:
         pass
@@ -4495,6 +4565,8 @@ def _instance_lock():
 # الصفحة بتقرا الحالة دي وبتفوّس على خانة الطلب لوحدها.
 _session = {"open": False}
 _double_esc = {"last": 0.0}
+_hotkey_last = {"at": 0.0}
+HOTKEY_GAP = 0.5             # أقل مدة بين ضغطتين للهوت كي
 DOUBLE_ESC_SECONDS = 1.2
 
 
@@ -4507,8 +4579,11 @@ _page_seen = {"at": 0.0}
 
 
 def _pythonw() -> str:
-    """بايثون من غير نافذة أوامر، لو موجود."""
+    """بايثون من غير نافذة أوامر، لو موجود — وبنفضّل المحفوظ (3.12)."""
     exe = sys.executable or "python"
+    saved = _wake_python_saved() if os.name == "nt" else None
+    if saved:
+        exe = saved[-1]
     if os.name == "nt":
         candidate = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.isfile(candidate):
@@ -4533,18 +4608,42 @@ def _startup_get() -> bool:
         return False
 
 
+def _startup_command_ok() -> str:
+    """أمر التشغيل مع الويندوز، أو نص فاضي لو البايثون أو app.py مش موجودين.
+
+    مستحيل نكتب في الريجستري أمر بيشاور على ملف مش موجود: ده بيخلي الويندوز
+    يحاول يشغّل حاجة وهمية كل مرة، والبرنامج مايقومش خالص.
+    """
+    exe = _pythonw()
+    if not exe or not os.path.isfile(exe):
+        return ""
+    if not APP_FILE.exists():
+        return ""
+    return _startup_command()
+
+
 def _startup_set(open_it: bool) -> bool:
     """بتضيف أو بتشيل تشغيل البرنامج مع الويندوز. بترجع الحالة اللي اتطبقت."""
     if os.name != "nt":
         return False
+    command = ""
+    if open_it:
+        command = _startup_command_ok()
+        if not command:
+            log("startup: not written, interpreter missing (%s)" % _pythonw())
+            _diag_set("startup", False,
+                      "البايثون مش موجود: %s" % _pythonw())
+            with _lock:
+                _state["startup"] = _startup_get()
+            return _startup_get()
     try:
         import winreg
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY, 0,
                             winreg.KEY_SET_VALUE) as key:
             if open_it:
-                winreg.SetValueEx(key, STARTUP_NAME, 0, winreg.REG_SZ, _startup_command())
-                log("startup: on (%s)" % _startup_command())
+                winreg.SetValueEx(key, STARTUP_NAME, 0, winreg.REG_SZ, command)
+                log("startup: on (%s)" % command)
             else:
                 try:
                     winreg.DeleteValue(key, STARTUP_NAME)
@@ -4574,7 +4673,16 @@ def _startup_refresh() -> None:
     except Exception as exc:                       # noqa: BLE001
         _diag_set("startup", False, "قراءة الريجستري فشلت (%s)" % type(exc).__name__)
         return
-    wanted = _startup_command()
+    wanted = _startup_command_ok()
+    if not wanted:
+        # البايثون اللي في القيمة القديمة اتشال من الجهاز: بنشيل القيمة الميتة
+        # بدل ما نسيب ويندوز يحاول يشغّل حاجة مش موجودة.
+        log("startup: stored value points at a missing interpreter, removing it (%s)"
+            % (old or ""))
+        _startup_set(False)
+        _diag_set("startup", False,
+                  "اتشالت قيمة قديمة بتشاور على بايثون مش موجود؛ مش لاقي 3.12")
+        return
     if (old or "").strip() != wanted:
         log("startup: path changed, rewriting (%s -> %s)" % (old, wanted))
         _startup_set(True)
@@ -4636,7 +4744,10 @@ def _esc_hotkey() -> None:
 
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
-        session_ok = bool(user32.RegisterHotKey(None, 2, 0x0002 | 0x0004, 0x20))
+        # MOD_NOREPEAT: الضغطة الواحدة ما تتكررش لو إيده فضلت على المفتاح.
+        MOD_NOREPEAT = 0x4000
+        session_ok = bool(user32.RegisterHotKey(
+            None, 2, 0x0002 | 0x0004 | MOD_NOREPEAT, 0x20))
         # 0x0002 = Ctrl، 0x0004 = Shift، 0x20 = Space
         if session_ok:
             log("session hotkey: Ctrl+Shift+Space registered")
@@ -4680,6 +4791,11 @@ def _esc_hotkey() -> None:
             if message.message != 0x0312:                 # WM_HOTKEY
                 continue
             if message.wParam == 2:
+                # حزام تاني مع MOD_NOREPEAT: ضغطة واحدة في نص ثانية = مرة
+                now = time.time()
+                if now - _hotkey_last["at"] < HOTKEY_GAP:
+                    continue
+                _hotkey_last["at"] = now
                 log("session hotkey pressed")
                 toggle_session()
     except Exception as exc:                              # noqa: BLE001
@@ -5189,6 +5305,70 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def _python_problem() -> str:
+    """جملة واحدة لو البرنامج شغال على بايثون مش صالح، وإلا نص فاضي."""
+    if os.name != "nt":
+        return ""
+    saved = _wake_python_saved()
+    if not saved:
+        return ""
+    exe = saved[-1]
+    current = sys.executable or ""
+    if os.path.normcase(os.path.abspath(exe)) == os.path.normcase(os.path.abspath(current)):
+        return ""
+    return ("البرنامج شغال على بايثون غلط (%s). لازم يشتغل على %s اللي فيه المكتبات. "
+            "اقفل البرنامج وافتحه تاني من «تشغيل.vbs»." % (current, exe))
+
+
+def _rehome_to_saved_python() -> bool:
+    """لو البرنامج شغال على بايثون غير اللي المكتبات متثبتة عليه، بنعيد تشغيله
+    بالبايثون المحفوظ (3.12) ونقفل النسخة دي.
+
+    من غير كده الصفحة بتشتغل على 3.15 والصوت على 3.12، والاتنين مش شايفين
+    نفس المكتبات. بنشغّل النسخة الجديدة الأول ونتأكد إنها بتشتغل، وبعدها
+    بنخرج. أي فشل بيتسجل في التقرير والبرنامج بيكمل زي ما هو.
+    """
+    if os.name != "nt" or os.environ.get("WINDOWS_USE_GUI_REHOME") == "1":
+        return False
+    saved = _wake_python_saved()
+    if not saved:
+        _diag_set("python", False, "مفيش بايثون 3.12 محفوظ، شغال على %s" % sys.executable)
+        return False
+    exe = saved[-1]
+    if os.path.normcase(os.path.abspath(exe)) == os.path.normcase(
+            os.path.abspath(sys.executable or "")):
+        _diag_set("python", True, "")
+        return False
+    try:
+        check = subprocess.run([exe, "-c", "import sys; print(sys.version_info[1])"],
+                               capture_output=True, text=True, timeout=20,
+                               creationflags=CREATE_NO_WINDOW)
+        if check.returncode != 0 or "12" not in (check.stdout or ""):
+            _diag_set("python", False, "البايثون المحفوظ مش راضي يشتغل: %s" % exe)
+            log("rehome: saved interpreter did not answer, staying on %s" % sys.executable)
+            return False
+    except Exception as exc:                       # noqa: BLE001
+        _diag_set("python", False, "فحص البايثون المحفوظ فشل (%s)" % type(exc).__name__)
+        return False
+    env = dict(os.environ)
+    env["WINDOWS_USE_GUI_REHOME"] = "1"
+    env["WINDOWS_USE_GUI_NO_BROWSER"] = "1"
+    env["WINDOWS_USE_GUI_PORT"] = str(_server_port["port"])
+    if _is_background():
+        env["WINDOWS_USE_GUI_BACKGROUND"] = "1"
+    flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0   # DETACHED | NEW_GROUP
+    try:
+        subprocess.Popen([exe, str(APP_FILE)], cwd=str(BASE_DIR), env=env,
+                         creationflags=flags, close_fds=True)
+    except Exception as exc:                       # noqa: BLE001
+        _diag_set("python", False, "مقدرتش أعيد التشغيل بالبايثون المحفوظ (%s)"
+                  % type(exc).__name__)
+        return False
+    _diag_set("python", True, "اتنقل على %s" % exe)
+    log("rehome: %s -> %s" % (sys.executable, exe))
+    return True
+
+
 def _is_background() -> bool:
     """اتفتح من تشغيل الويندوز؟ يعني من غير صفحة ومن غير نافذة أوامر."""
     if "--background" in sys.argv:
@@ -5204,6 +5384,18 @@ def _open_browser(url: str) -> None:
 
 
 def main() -> int:
+    # الأول: نتأكد إننا شغالين على البايثون اللي فيه المكتبات (3.12)
+    if _rehome_to_saved_python():
+        return 0
+    problem = _python_problem()
+    if problem:
+        # مش بنشتغل نص شغل: بنقول الجملة في اللوج وفي الصفحة، ومابنشغّلش
+        # الموديل ولا المستمع على بايثون مفيهوش المكتبات.
+        log("python: refusing to run - %s" % problem)
+        print(problem)
+        _diag_set("python", False, problem)
+        with _lock:
+            _state["fatal"] = problem
     if not INDEX_FILE.exists():
         print("index.html is missing next to app.py")
         log("startup failed: index.html missing")
@@ -5270,7 +5462,8 @@ def main() -> int:
     # كل حاجة تقيلة بتشتغل في الخلفية بعد ما السيرفر بقى شغال، والصفحة
     # بتفتح على طول وبتحدّث نفسها لوحدها وهي بتجهّز.
     threading.Thread(target=_prepare_setup, daemon=True).start()
-    threading.Thread(target=_wake_autostart, daemon=True).start()
+    if not _state.get("fatal"):
+        threading.Thread(target=_wake_autostart, daemon=True).start()
     threading.Thread(target=_esc_hotkey, daemon=True).start()
     _pill_start()
     _tray_start()
