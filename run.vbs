@@ -1,0 +1,20 @@
+Option Explicit
+' Minimal launcher: hand everything to start.bat, which already works.
+' Pure ASCII on purpose: nothing here can fail to parse.
+Dim fso, shell, folder, rc
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+folder = fso.GetParentFolderName(WScript.ScriptFullName)
+On Error Resume Next
+shell.CurrentDirectory = folder
+If Not fso.FileExists(folder & "\start.bat") Then
+    MsgBox "start.bat is missing next to this file:" & vbCrLf & folder, 48, "windows-use"
+    WScript.Quit 1
+End If
+rc = shell.Run("""" & folder & "\start.bat"" --quiet", 0, False)
+If Err.Number <> 0 Then
+    MsgBox "Could not run start.bat. Open that folder and double-click start.bat." & vbCrLf & folder, 48, "windows-use"
+    WScript.Quit 1
+End If
+On Error GoTo 0
+WScript.Quit 0
