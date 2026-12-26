@@ -508,6 +508,7 @@ _state = {
     "model": RUN_MODEL,
     "wake": {"status": "none", "message": "", "lines": [], "progress": None,
              "phrase": WAKE_PHRASE, "follow": False, "timing": None, "python": ""},
+    "approval": {"pending": None, "mode": "ask"},
     "update": {"message": ""},
     "wake_python": "",
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
@@ -1474,6 +1475,10 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING, gen=None,
     if planned is _CANCELLED:
         log("planned command cancelled before it finished")
         return
+    if planned is _REJECTED:
+        log("the user said no at the approval step")
+        _finish_run("اتلغت المهمة", "", "", gen, heard)
+        return
     if planned is not None:
         _finish_run(planned, "", "", gen, heard)
         return
@@ -1649,6 +1654,75 @@ def _shorten(text: str, limit: int = 700) -> str:
 # ده بيوري المستخدم اللي هيحصل قبل ما يحصل، ويقدر يوقفه بـEsc أو بزر الإلغاء.
 PREVIEW_SECONDS = 2.0
 
+# الموافقة: أي أمر من دول بيوقف ويستنى «نعم» قبل ما يتنفذ.
+APPROVAL_RULES = (
+    (("del ", "del/", "rmdir", "rd /", "remove-item", "erase "),
+     "هيمسح ملفات أو فولدر على الجهاز"),
+    (("pip install", "pip uninstall", "winget", "choco ", "msiexec", "uninstall"),
+     "هيثبّت برنامج أو يشيله"),
+    (("shutdown", "restart-computer", "logoff", "stop-computer"),
+     "هيقفل الجهاز أو يعيد تشغيله"),
+    (("reg add", "reg delete", "netsh ", "bcdedit", "diskpart", "format ", "vssadmin",
+      "cipher /w", "sc delete", "schtasks"),
+     "هيعدّل إعدادات مهمة في النظام"),
+    (("mailto:", "send-mailmessage", "start mailto"),
+     "هيبعت رسالة"),
+)
+APPROVAL_WAIT = 120.0
+_approval = {"mode": "ask", "granted": False, "pending": None, "answer": None,
+             "event": threading.Event()}
+
+
+def _needs_approval(command: str):
+    """(محتاج موافقة، سطر واحد بالمصري بيقول هيعمل إيه)."""
+    low = " " + (command or "").lower() + " "
+    for hints, line in APPROVAL_RULES:
+        if any(hint in low for hint in hints):
+            return True, line
+    return False, ""
+
+
+def _approval_allowed() -> bool:
+    with _lock:
+        return _approval["mode"] == "session" and _approval["granted"]
+
+
+def _ask_approval(command: str, line: str) -> bool:
+    """بيوقف لحد ما المستخدم يقول نعم أو لأ. بيرجع True لو وافق."""
+    _approval["event"].clear()
+    _approval["answer"] = None
+    with _lock:
+        _approval["pending"] = {"command": command, "line": line}
+        _state["approval"] = {"pending": dict(_approval["pending"]),
+                              "mode": _approval["mode"]}
+    try:
+        deadline = time.time() + APPROVAL_WAIT
+        while time.time() < deadline:
+            if _approval["event"].wait(0.1):
+                break
+            if _cancel["event"].is_set():
+                return False
+        return _approval["answer"] == "yes"
+    finally:
+        with _lock:
+            _approval["pending"] = None
+            _state["approval"] = {"pending": None, "mode": _approval["mode"]}
+
+
+def answer_approval(answer: str, mode: str = "") -> bool:
+    """زرار نعم/لأ في الصفحة (وكمان Esc = لأ)."""
+    with _lock:
+        if mode in ("ask", "smart", "session"):
+            _approval["mode"] = mode
+            if mode == "session":
+                _approval["granted"] = True
+        if not _approval["pending"]:
+            return False
+        _approval["answer"] = "yes" if answer == "yes" else "no"
+    _approval["event"].set()
+    log("approval: %s" % answer)
+    return True
+
 
 def _preview(command: str) -> bool:
     """بترجع True لو المستخدم لغى وهو شايف الأمر."""
@@ -1669,6 +1743,8 @@ def _preview(command: str) -> bool:
 # علامة إن الأمر اتلغى في النص، عشان _run_task تعرف تسيب الحالة زي ما زرار
 # الإلغاء كتبها بدل ما تكتب نتيجة.
 _CANCELLED = object()
+# المستخدم قال «لأ» في الموافقة: المهمة بتخلص بكارت «اتلغت المهمة».
+_REJECTED = object()
 
 
 def _run_planned(task: str):
@@ -1680,6 +1756,12 @@ def _run_planned(task: str):
         return None, False, error or "مش قادر أحدد الأمر."
     if _plan_is_blocked(command):
         return "الأمر اللي طلع خطر على الجهاز، فمش هنفذه: %s" % _shorten(command, 160), False, ""
+    needs, line = _needs_approval(command)
+    if needs and not _approval_allowed():
+        if not _ask_approval(command, line):
+            if _cancel["event"].is_set():
+                return _CANCELLED, False, ""
+            return _REJECTED, False, ""
     if _preview(command):
         return _CANCELLED, False, ""
     started = time.time()
@@ -3816,6 +3898,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not start_batch(tasks):
                 self._json(409, {"error": "فيه مهمة أو قائمة شغالة بالفعل. استنى تخلص الأول."})
+                return
+            self._json(200, snapshot())
+        elif path == "/api/approve":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                self._json(400, {"error": "الطلب مش مفهوم."})
+                return
+            answer = "yes" if str(payload.get("answer")) == "yes" else "no"
+            mode = str(payload.get("mode") or "").strip().lower()
+            if not answer_approval(answer, mode):
+                self._json(409, {"error": "مفيش حاجة مستنية موافقة."})
                 return
             self._json(200, snapshot())
         elif path == "/api/voice":
