@@ -810,6 +810,9 @@ def snapshot() -> dict:
         elapsed = 0
     data["elapsed"] = int(elapsed)
     data["fatal"] = str(_state.get("fatal") or "")
+    check = _voice_check_cache.get("data")
+    if check:
+        data["voice_check"] = check
     return data
 
 
@@ -4298,6 +4301,131 @@ def _wake_supervisor_safe(gen: int = 0) -> None:
                 return
 
 
+# ------------------------------------------------ ليه الصوت مش شغال؟
+# المستخدم مابيشوفش اللوج، فالبرنامج لازم يشرح نفسه. الفحص ده بيمشي على
+# أول حاجة غلط وبيطلعها في جملة واحدة بالمصري، وبيتكرر كل ٣٠ ثانية طول ما
+# الاستماع مش شغال.
+VOICE_CHECK_SECONDS = 30.0
+_voice_check_cache = {"at": 0.0, "data": None}
+
+
+def _voice_probe_mic(python):
+    """بتسأل بايثون المستمع نفسه عن المايك الافتراضي (اسمه ومعدل التسجيل)."""
+    exe = (python or [sys.executable])[-1]
+    if os.name != "nt" or not exe:
+        return None, ""
+    code = ("import json, sounddevice as sd;"
+            "d = sd.query_devices(kind='input');"
+            "print(json.dumps({'name': str(d['name']),"
+            " 'rate': float(d['default_samplerate'])}))")
+    try:
+        result = subprocess.run([exe, "-c", code], capture_output=True, text=True,
+                                timeout=25, encoding="utf-8", errors="replace",
+                                creationflags=CREATE_NO_WINDOW)
+    except Exception as exc:                       # noqa: BLE001
+        return None, "مقدرتش أسأل عن المايك (%s)" % type(exc).__name__
+    if result.returncode != 0:
+        text = (result.stderr or "").strip().splitlines()
+        return None, (text[-1][:200] if text else "المايك مش راضي يفتح")
+    try:
+        return json.loads((result.stdout or "").strip().splitlines()[-1]), ""
+    except Exception:
+        return None, "رد غير مفهوم من فحص المايك"
+
+
+def _voice_check(force: bool = False) -> dict:
+    """بترجع {ok, line, listening, details} — سطر واحد يقول أول حاجة غلط."""
+    now = time.time()
+    cached = _voice_check_cache.get("data")
+    if cached and not force and now - _voice_check_cache["at"] < VOICE_CHECK_SECONDS:
+        return cached
+    with _lock:
+        wake = dict(_state.get("wake") or {})
+    status = str(wake.get("status") or "")
+    listening = status == "listening"
+    details = []
+    line = ""
+
+    python = _wake_python() or [sys.executable]
+    exe = python[-1] if python else sys.executable
+    details.append("بايثون المستمع: %s" % exe)
+
+    if not listening:
+        if not exe or not os.path.isfile(exe):
+            line = ("البايثون اللي بيشغل الاستماع مش موجود (%s). "
+                    "ثبّت 3.12 أو شيل الملف windows-use-wake\wake_python.txt." % exe)
+        else:
+            version = _wake_python_version(exe) or ""
+            details.append("نسخته: %s" % (version or "مش معروفة"))
+            if not version.startswith("3.12"):
+                line = ("البايثون اللي بيشغل الاستماع نسخته %s ولازم 3.12. "
+                        "شيل windows-use-wake\wake_python.txt وجرّب تاني."
+                        % (version or "مش معروفة"))
+        if not line:
+            missing = []
+            try:
+                missing = _wake_missing(python)
+            except Exception:
+                missing = []
+            if missing:
+                line = ("لسه محتاج ينزّل %d ملف للاستماع. سيبه شغال وهو بينزّلهم لوحده."
+                        % len(missing))
+        if not line:
+            absent = [name for name in WAKE_MODEL_FILES
+                      if not (WAKE_MODELS_DIR / name).exists()]
+            if absent:
+                line = "ملفات نداء الاسم ناقصة (%s)." % ", ".join(absent[:2])
+        if not line:
+            arabic = WAKE_MODELS_DIR / ARABIC_DIRS[0]
+            details.append("موديل العربي: %s (%s)" % (
+                arabic, "موجود" if arabic.is_dir() else "ناقص"))
+            if not arabic.is_dir():
+                line = ("موديل العربي مش موجود في %s. سيبه ينزّله لوحده أو "
+                        "جرّب تاني بعد شوية." % WAKE_MODELS_DIR)
+        if not line:
+            device, why = _voice_probe_mic(python)
+            if device:
+                details.append("المايك: %s" % device.get("name"))
+            else:
+                details.append("المايك: مش متاح (%s)" % why)
+                low = (why or "").lower()
+                if any(word in low for word in ("no default", "no input", "not found",
+                                                "invalid device", "no device")):
+                    line = ("مفيش مايك متاح: %s. وصّل مايك أو علّم عليه كجهاز "
+                            "إدخال افتراضي من إعدادات الصوت." % (why or "الجهاز مش لاقي مايك"))
+                elif any(word in low for word in ("busy", "in use", "unavailable",
+                                                  "-9996", "unanticipated")):
+                    line = ("المايك مش راضي يفتح، غالبًا مستخدم من برنامج تاني. "
+                            "اقفل البرامج اللي بتسجل صوت وجرّب تاني.")
+                else:
+                    line = "مفيش مايك متاح: %s" % (why or "الجهاز مش لاقي مايك")
+        if not line and status == "error" and wake.get("message"):
+            line = str(wake["message"])[:300]
+        if not line and status not in ("stopped", "paused"):
+            line = "الاستماع واقف. دوس «جرّب تاني» فوق."
+
+    data = {"ok": not line, "line": line, "listening": listening,
+            "status": status, "details": details, "at": now}
+    _voice_check_cache["data"] = data
+    _voice_check_cache["at"] = now
+    if line:
+        log("voice check: " + line)
+    return data
+
+
+def _voice_check_loop() -> None:
+    """كل ٣٠ ثانية طول ما الاستماع مش شغال، بنعيد الفحص ونحدّث الصفحة."""
+    while True:
+        try:
+            with _lock:
+                status = str((_state.get("wake") or {}).get("status") or "")
+            if status != "listening":
+                _voice_check(force=True)
+        except Exception as exc:                   # noqa: BLE001
+            log("voice check failed (%s)" % exc)
+        time.sleep(VOICE_CHECK_SECONDS)
+
+
 def _wake_start() -> bool:
     """بتشغّل الاستماع (عند فتح البرنامج، أو لما تدوس شغّل بعد قف)."""
     with _lock:
@@ -4933,6 +5061,8 @@ def _diag_text() -> str:
     lines.append("- مساره: %s" % sys.executable)
     lines.append("- بايثون الصوت: %s" % _pythonw())
     lines.append("- مجلد البرنامج: %s" % BASE_DIR)
+    lines.append("- التقرير بيتكتب في أول مكان ينفع من: %s"
+                 % "، ".join(str(t) for t in _diag_targets()))
     lines.append("- البورت: %s" % _server_port["port"])
     lines.append("- الصفحة مفتوحة: %s" % ("أيوه" if time.time() - _page_seen["at"] <= 15
                                           else "لأ (آخر مرة من %d ثانية)"
@@ -4993,12 +5123,46 @@ def _log_tail(count: int = 200) -> str:
     return "\n".join(blob.splitlines()[-count:])
 
 
+def _diag_targets():
+    """أماكن نجرب نكتب فيها التقرير، الأولوية للأقرب للبرنامج.
+
+    فولدر البرنامج مش مضمون: لو البرنامج على الديسكتوب أو في Program Files
+    ممكن الكتابة تترفض. عشان كده بعدها LocalAppData وبعدها TEMP.
+    """
+    targets = [REPORT_FILE]
+    local = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if local:
+        targets.append(Path(local) / "windows-use-gui" / REPORT_FILE.name)
+    temp = os.environ.get("TEMP") or os.environ.get("TMP")
+    if temp:
+        targets.append(Path(temp) / "windows-use-gui" / REPORT_FILE.name)
+    else:
+        import tempfile
+
+        targets.append(Path(tempfile.gettempdir()) / "windows-use-gui" / REPORT_FILE.name)
+    return targets
+
+
 def _diag_write():
-    """بتكتب التقرير وترجع مساره."""
+    """بتكتب التقرير وترجع (المسار، رسالة الخطأ لو فشل كله).
+
+    مابنكتبش في مكان واحد ونسيب المستخدم برسالة "مقدرتش": بنجرب أماكن
+    مضمونة، ولو كلها فشلت بنرجّع سبب كل محاولة بالمصري.
+    """
     text = _diag_text()
-    REPORT_FILE.write_text(text, encoding="utf-8")
-    log("report: written to %s (%d bytes)" % (REPORT_FILE, len(text.encode("utf-8"))))
-    return REPORT_FILE
+    problems = []
+    for target in _diag_targets():
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        except Exception as exc:                   # noqa: BLE001
+            reason = "%s (%s)" % (type(exc).__name__, target)
+            problems.append(reason)
+            log("report: could not write %s (%s)" % (target, exc))
+            continue
+        log("report: written to %s (%d bytes)" % (target, len(text.encode("utf-8"))))
+        return target, ""
+    return None, "؛ ".join(problems)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -5128,6 +5292,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(409, {"error": "فيه مهمة شغالة بالفعل. استنى تخلص الأول."})
                 return
             self._json(200, snapshot())
+        elif path == "/api/why":
+            self._json(200, _voice_check(force=True))
         elif path == "/api/wake/start":
             if not _wake_start():
                 self._json(409, {"error": "الاستماع شغال بالفعل."})
@@ -5255,18 +5421,35 @@ class Handler(BaseHTTPRequestHandler):
             return
         elif path == "/api/report":
             try:
-                target = _diag_write()
-                self._json(200, {"ok": True, "path": str(target)})
+                target, problem = _diag_write()
             except Exception as exc:               # noqa: BLE001
                 log("report: failed (%s)" % exc)
-                self._json(200, {"ok": False, "error": "مقدرتش أكتب التقرير."})
+                target, problem = None, "%s: %s" % (type(exc).__name__, exc)
+            if target is None:
+                self._json(200, {
+                    "ok": False,
+                    "error": "مقدرتش أكتب التقرير في أي مكان. السبب: " + (problem or "مش معروف"),
+                })
+                return
+            self._json(200, {"ok": True, "path": str(target)})
             return
         elif path == "/api/openfolder":
+            # بنفتح فولدر التقرير نفسه لو اتبعت مساره، وإلا فولدر البرنامج
+            wanted = BASE_DIR
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            guess = str((payload or {}).get("path") or "").strip()
+            if guess and Path(guess).name == REPORT_FILE.name:
+                wanted = Path(guess).parent
             try:
                 if os.name == "nt":
-                    os.startfile(str(BASE_DIR))
-                self._json(200, {"ok": True})
-            except Exception:                      # noqa: BLE001
+                    wanted.mkdir(parents=True, exist_ok=True)
+                    os.startfile(str(wanted))
+                self._json(200, {"ok": True, "folder": str(wanted)})
+            except Exception as exc:               # noqa: BLE001
+                log("openfolder failed (%s)" % exc)
                 self._json(200, {"ok": False})
             return
         elif path == "/api/uninstall":
@@ -5468,6 +5651,7 @@ def main() -> int:
     threading.Thread(target=_prepare_setup, daemon=True).start()
     if not _state.get("fatal"):
         threading.Thread(target=_wake_autostart, daemon=True).start()
+        threading.Thread(target=_voice_check_loop, daemon=True).start()
     threading.Thread(target=_esc_hotkey, daemon=True).start()
     _pill_start()
     _tray_start()
