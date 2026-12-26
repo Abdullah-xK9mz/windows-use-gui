@@ -594,7 +594,9 @@
   var lastWake = null;
 
   function mb(value) {
-    return ((value || 0) / 1048576).toFixed(1) + ' ميجا';
+    value = value || 0;
+    if (value < 1048576) return Math.round(value / 1024) + ' كيلو';
+    return (value / 1048576).toFixed(1) + ' ميجا';
   }
 
   function wakeElapsed() {

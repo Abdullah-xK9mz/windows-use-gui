@@ -68,38 +68,180 @@ APP_MARKER = "# windows-use-gui-marker v1"
 INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
 RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
 
-# الاستماع بالصوت: ملفاته بتتنزّل من فولدر wake في نفس الريبو،
-# وبتتثبت وتشتغل في عملية لوحدها.
+# الاستماع بالصوت: بيشتغل في عملية لوحده، وملفاته بتتنزّل جنب البرنامج.
 WAKE_DIR = BASE_DIR / "windows-use-wake"
 WAKE_LOG = BASE_DIR / "wake.log"
 WAKE_SCRIPT = "wake_listener.py"
-# نداء الاسم: موديل جاهز مجاني جوه openwakeword، شغال من غير إنترنت.
-# عشان تغيّر الكلمة، غيّر السطرين دول وبس (لازم يكون اسم موديل موجود
-# جوه openwakeword، زي hey_jarvis أو alexa أو hey_mycroft).
+# نداء الاسم: موديل جاهز مجاني من openwakeword، شغال من غير إنترنت.
 WAKE_MODEL = "hey_jarvis"
 WAKE_PHRASE = "Hey Jarvis"
-WAKE_PACKAGES = ("sounddevice>=0.4.6", "numpy>=1.24", "openwakeword>=0.6.0",
-                 "google-genai>=0.3.0")
-# مكتبات صغيرة onnxruntime محتاجها. بننزّلها لوحدها من غير --upgrade، عشان
-# ويل onnxruntime نفسه يتثبت من القرص من غير إنترنت.
-WAKE_DEPS = ("protobuf", "sympy", "coloredlogs", "flatbuffers", "packaging")
 # الاستنى بين محاولات التثبيت (ثواني)، وبعد آخر واحدة كل نص ساعة، من غير حد أقصى.
 WAKE_WAITS = (60, 120, 300, 600, 1200)
 WAKE_WAIT_MAX = 1800
 WAKE_FATAL = ("no matching distribution", "could not find a version",
               "not supported on this platform", "is not a supported wheel")
-# ملف onnxruntime المثبّت: نفس الملف بالاسم والحجم والبصمة كل مرة، مش
-# "أحدث نسخة على PyPI". عشان نغيّر النسخة، السطرين دول وبس.
-# بايثون 3.12 على ويندوز 64 بت. متغيّرش الملف ده في تحديث عادي.
-WAKE_WHEEL = {
-    "filename": "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
-    "url": ("https://files.pythonhosted.org/packages/a9/3e/"
-            "27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/"
-            "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl"),
-    "size": 16698767,
-    "sha256": "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
-}
-WAKE_WHEEL_LABEL = "onnxruntime"
+# كل ملفات الاستماع، واحد واحد: (الاسم، اسم الملف، الرابط، الحجم، البصمة).
+# كل ملف بيتنزّل لوحده بالاسم والحجم والبصمة، وبيتعرض رقمه وحجمه في الكارت،
+# ومفيش حاجة بيتحمّلها pip بنفسه: بننزّلها كلها وبعدين نثبّتها من القرص.
+# بايثون 3.12 على ويندوز 64 بت. متغيّرش الملفات دي في تحديث عادي.
+WAKE_WHEELS = (
+    ("sounddevice", "sounddevice-0.5.6-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/72/1f/62eef605172bddc1017508469a12f75bc7c4194ece35c734f822795f53b1/sounddevice-0.5.6-py3-none-any.whl",
+     32793,
+     "de099612311ad81e55d31ccbd83f43ea6bf4d87b48f9b6ea55a1fbcde0eee4e0", "0.5.6"),
+    ("cffi", "cffi-2.1.1-cp312-cp312-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/d9/79/615cc094e2fb508cade7de88d3b4f6c4ec2bab695c97bce9153dc65aadf5/cffi-2.1.1-cp312-cp312-win_amd64.whl",
+     185919,
+     "f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a", "2.1.1"),
+    ("pycparser", "pycparser-3.12-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+     62600,
+     "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e", "3.12"),
+    ("numpy", "numpy-2.5.5-cp312-cp312-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl",
+     12580189,
+     "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30", "2.5.5"),
+    ("openwakeword", "openwakeword-0.6.0-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/8a/33/dafd6822bebe463a9098951d06a0d88fb4f8c946ce087025bc4fa132e533/openwakeword-0.6.0-py3-none-any.whl",
+     60690,
+     "6f423a4e3ae9dd0e3cd12b50ff8abf69679f687b4ab349d7c82c021c0e2abc9d", "0.6.0"),
+    ("flatbuffers", "flatbuffers-26.12.11-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/e6/7f/bcc7654037a71c703a330be75a85a76b0b548c8d0edbfe092a662d268724/flatbuffers-26.12.11-py3-none-any.whl",
+     30962,
+     "d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3", "26.12.11"),
+    ("packaging", "packaging-26.4-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+     140049,
+     "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2", "26.4"),
+    ("protobuf", "protobuf-7.37.1-cp310-abi3-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/42/58/ad17a11e101083565f338e9d21aa31bff4a10a81cbfec25f3dc6153bee11/protobuf-7.37.1-cp310-abi3-win_amd64.whl",
+     473735,
+     "95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8", "7.37.1"),
+    ("tqdm", "tqdm-4.70.2-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl",
+     80326,
+     "5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e", "4.70.2"),
+    ("colorama", "colorama-0.4.6-py2.py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
+     25335,
+     "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", "0.4.6"),
+    ("requests", "requests-2.34.2-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+     73075,
+     "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0", "2.34.2"),
+    ("charset_normalizer", "charset_normalizer-3.5.3-cp312-cp312-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/82/78/7913aa5816c1606298274f47caf208efdd4245a0da1e309a13e518cc007b/charset_normalizer-3.5.3-cp312-cp312-win_amd64.whl",
+     214472,
+     "40b2ba91f0851aa864994b3c7022e4d96d09026717e6a72e44410d6fb3a74a13", "3.5.3"),
+    ("idna", "idna-3.22-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+     70668,
+     "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4", "3.22"),
+    ("urllib3", "urllib3-2.8.1-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl",
+     137362,
+     "12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435", "2.8.1"),
+    ("certifi", "certifi-2026.11.20-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+     127913,
+     "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f", "2026.11.20"),
+    ("google-genai", "google_genai-3.12.0-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/02/3a/48e21f0b28e4d7d6583bb2a8ce11a0d140a76f65defd0ddaf5c0cca2c66e/google_genai-3.12.0-py3-none-any.whl",
+     1581887,
+     "5e4568139b26829212b5925462a3d3d17d76f68958289b44575a9c80fb01103c", "3.12.0"),
+    ("anyio", "anyio-4.16.0-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl",
+     134521,
+     "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026", "4.16.0"),
+    ("typing_extensions", "typing_extensions-4.16.0-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+     45571,
+     "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8", "4.16.0"),
+    ("google-auth", "google_auth-2.63.7-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/7a/f0/f735cbd6be62225e1ad0672eb96840dee2513dbe3ade2b69d69050abf0de/google_auth-2.63.7-py3-none-any.whl",
+     283441,
+     "f16b9bebc3ce358cbc1196d2ce052c8aad0742a0ab869ec07f85de586abb6058", "2.63.7"),
+    ("pyasn1-modules", "pyasn1_modules-0.4.2-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/47/8d/d529b5d697919ba8c11ad626e835d4039be708a35b0d22de83a269a6682c/pyasn1_modules-0.4.2-py3-none-any.whl",
+     181259,
+     "29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a", "0.4.2"),
+    ("pyasn1", "pyasn1-0.6.5-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/19/1f/3eefd5c84c35cae44549ce1c7f7e58f7945b34f5a6bce07a135438522073/pyasn1-0.6.5-py3-none-any.whl",
+     84807,
+     "4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587", "0.6.5"),
+    ("cryptography", "cryptography-51.0.1-cp311-abi3-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/18/83/bf4889a36372945397435ab22b9129de03c8c3c6ae5f511fdb160e97797f/cryptography-51.0.1-cp311-abi3-win_amd64.whl",
+     3968981,
+     "4cff43c6fde29acf0466adca952a9be5832e08fc4486d2e2bc500578b15c4854", "51.0.1"),
+    ("httpx2", "httpx2-2.18.2-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/89/cf/47238c5b6763fb4467dd13e2b5a2c17b95bf96838280421a8f9818655c9b/httpx2-2.18.2-py3-none-any.whl",
+     100319,
+     "fd5a5442460e9ee9ca8c20cb8a804353a6405b53ede0deb63eecc530e357acc9", "2.18.2"),
+    ("httpcore2", "httpcore2-2.18.2-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/83/18/be7c49a7aa79290e42d8458b6d011d6f10f08f5d2f610fe9a35ed973cf60/httpcore2-2.18.2-py3-none-any.whl",
+     87423,
+     "cd1679a427a9ae15145b8c5489d38f1a2e3eaf800c6172ad5047c4eb0fececf9", "2.18.2"),
+    ("h11", "h11-0.16.0-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+     37515,
+     "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86", "0.16.0"),
+    ("truststore", "truststore-0.10.5-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+     19017,
+     "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c", "0.10.5"),
+    ("pydantic", "pydantic-2.14.4-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/8a/8c/824a686c4ba815ddb0722f9e66272088bccd4e1ae1d2f7015375e4a4fc7f/pydantic-2.14.4-py3-none-any.whl",
+     494865,
+     "653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc", "2.14.4"),
+    ("annotated-types", "annotated_types-0.8.0-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/99/91/8acff4f5e50511b911bbccb72b8628a49c68ce14148cd9f6431094859a90/annotated_types-0.8.0-py3-none-any.whl",
+     13427,
+     "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0", "0.8.0"),
+    ("pydantic-core", "pydantic_core-2.50.5-cp312-cp312-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/65/9d/666343e8bf3c1540f82e3a7bd1d3a844746e6827889c9b0a68561795e933/pydantic_core-2.50.5-cp312-cp312-win_amd64.whl",
+     2269672,
+     "baa107902f8e38011a5f79836d905eb6bfaac1d4b0bd09fc86509b711d0b09c8", "2.50.5"),
+    ("typing-inspection", "typing_inspection-0.4.5-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl",
+     14874,
+     "bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39", "0.4.5"),
+    ("tenacity", "tenacity-9.2.1-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/d6/26/1ff2b0721ac66a3ec5b1402b333110b352ab0a8724052ac279a7b82d40c4/tenacity-9.2.1-py3-none-any.whl",
+     32310,
+     "9e56f17539296baab7beabb08b92f6ee3d7be92d8be72d763360677c2ad6580e", "9.2.1"),
+    ("websockets", "websockets-17.4-cp312-cp312-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/59/31/d1636ba67ee9232a60033d90483e48686aa3856014e59110f29015f97bd2/websockets-17.4-cp312-cp312-win_amd64.whl",
+     219561,
+     "dde9cd67f18803949ebf96de8aba12b8ec5ee3115e34c75a2db85a3b0a6c20d5", "17.4"),
+    ("distro", "distro-1.9.0-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/12/b3/231ffd4ab1fc9d679809f356cebee130ac7daa00d6d6f3206dd4fd137e9e/distro-1.9.0-py3-none-any.whl",
+     20277,
+     "7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2", "1.9.0"),
+    ("sniffio", "sniffio-1.3.1-py3-none-any.whl",
+     "https://files.pythonhosted.org/packages/e9/44/75a9c9421471a6c4805dbf2356f7c181a29c1879239abab1ea2cc8f38b40/sniffio-1.3.1-py3-none-any.whl",
+     10235,
+     "2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2", "1.3.1"),
+    ("onnxruntime", "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+     16698767,
+     "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40", "1.32.0"),
+)
+WAKE_MODELS = (
+    ("melspectrogram", "melspectrogram.onnx",
+     "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
+     1087958,
+     "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f", "v0.5.1"),
+    ("embedding", "embedding_model.onnx",
+     "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
+     1326578,
+     "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f", "v0.5.1"),
+    ("hey_jarvis", "hey_jarvis_v0.1.onnx",
+     "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/hey_jarvis_v0.1.onnx",
+     1271370,
+     "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb", "v0.5.1"),
+)
+WAKE_MODEL_FILES = ("melspectrogram.onnx", "embedding_model.onnx", "hey_jarvis_v0.1.onnx")
+WAKE_TOTAL_BYTES = 44280723
 WAKE_CHUNK = 262144
 UPDATE_FILES = ("app.py", "index.html")
 UPDATE_TIMEOUT = 20
@@ -972,6 +1114,7 @@ import io
 import json
 import os
 import sys
+import types
 import urllib.error
 import urllib.request
 import wave
@@ -1000,6 +1143,7 @@ def listen_args():
     parser.add_argument("--model", default="gemini-3.5-flash-lite")
     parser.add_argument("--wake-model", default="hey_jarvis")
     parser.add_argument("--phrase", default="Hey Jarvis")
+    parser.add_argument("--model-dir", default="")
     return parser.parse_args()
 
 
@@ -1056,16 +1200,33 @@ def main() -> int:
         say("مفيش مفتاح Gemini، فمش هقدر أسمع.")
         return 2
 
+    folder = args.model_dir or os.path.dirname(os.path.abspath(__file__))
+    jarvis = os.path.join(folder, "hey_jarvis_v0.1.onnx")
+    melspec = os.path.join(folder, "melspectrogram.onnx")
+    embedding = os.path.join(folder, "embedding_model.onnx")
+    for path in (jarvis, melspec, embedding):
+        if not os.path.isfile(path):
+            say("ملف الموديل ناقص (%s)." % os.path.basename(path))
+            return 4
+
     try:
         import numpy as np
         import sounddevice as sd
+        # openwakeword بيحمّل في الأول موديل تدريب مش بنستخدمه، ومحتاج مكتبات
+        # كبيرة (scipy وscikit-learn) عشان يتحمّل. بنستبدله بحاجة فاضية عشان
+        # ماننزّلش 43 ميجا على الفاضي؛ اللي بنستخدمه فعلاً هو model.py.
+        stub = types.ModuleType("openwakeword.custom_verifier_model")
+        stub.train_custom_verifier = lambda *a, **k: None
+        sys.modules["openwakeword.custom_verifier_model"] = stub
         from openwakeword.model import Model
     except Exception as exc:
         say("المكتبات مش متثبتة (%s)." % type(exc).__name__)
         return 3
 
     try:
-        detector = Model(wakeword_models=[args.wake_model], inference_framework="onnx")
+        detector = Model(wakeword_models=[jarvis], inference_framework="onnx",
+                         melspec_model_path=melspec,
+                         embedding_model_path=embedding)
     except Exception as exc:
         say("موديل نداء الاسم مش راضي يتحمل (%s)." % type(exc).__name__)
         return 4
@@ -1379,40 +1540,110 @@ def _wake_download(url: str, target, size: int, label: str) -> str:
             return "اتلغى"
 
 
-def _wake_wheel_file():
-    """بترجع (مسار ويل onnxruntime المثبّت، رسالة خطأ).
+WAKE_VERSION_PROBE = (
+    "import json\n"
+    "out = {}\n"
+    "try:\n"
+    "    from importlib.metadata import distributions\n"
+    "    for dist in distributions():\n"
+    "        try:\n"
+    "            name = (dist.metadata['Name'] or '').lower().replace('_', '-')\n"
+    "            if name:\n"
+    "                out[name] = dist.version\n"
+    "        except Exception:\n"
+    "            pass\n"
+    "except Exception:\n"
+    "    pass\n"
+    "print(json.dumps(out))\n"
+)
 
-    بننزّل ملف واحد بالظبط، اسمه وحجمه وبصمته معروفين، فمفيش أي احتمال إن
-    الهدف يتغيّر بين مرة ومرة أو إن اللي نزّلناه يترمي عشان "الملف اتغيّر".
-    """
-    target = WAKE_DIR / WAKE_WHEEL["filename"]
-    log("wake: pinned wheel %s size=%d sha256=%s" % (
-        WAKE_WHEEL["filename"], WAKE_WHEEL["size"], WAKE_WHEEL["sha256"]))
-    for _ in range(3):
-        if _wake_cancel.is_set():
-            return "", "اتلغى"
-        problem = _wake_download(WAKE_WHEEL["url"], target, WAKE_WHEEL["size"],
-                                 WAKE_WHEEL_LABEL)
-        if problem:
-            return "", problem
-        size = target.stat().st_size if target.exists() else 0
-        if size != WAKE_WHEEL["size"]:
-            _wake_say("الملف ناقص (%s من %s)، هكمّله."
-                      % (_wake_mb(size), _wake_mb(WAKE_WHEEL["size"])))
+
+def _wake_versions(python) -> dict:
+    """إيه المكتبات المتثبتة بالفعل وإصداراتها؟ عشان ما ننزّلش حاجة موجودة."""
+    try:
+        result = subprocess.run(
+            python + ["-c", WAKE_VERSION_PROBE], capture_output=True, text=True,
+            timeout=120, creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception:
+        return {}
+    if result.returncode != 0:
+        return {}
+    try:
+        data = json.loads((result.stdout or "").strip().splitlines()[-1])
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _wake_missing(python) -> list:
+    """الملفات اللي لسه محتاجينها: اللي مش متثبت بالإصدار المثبّت."""
+    have = _wake_versions(python)
+    missing = []
+    for item in WAKE_WHEELS:
+        name = item[0].lower().replace("_", "-")
+        if have.get(name) == item[5]:
             continue
+        missing.append(item)
+    return missing
+
+
+def _wake_file_ok(path, size: int, sha: str) -> bool:
+    """هل الملف موجود وكامل وبصمته صح؟"""
+    try:
+        if not path.exists() or (size and path.stat().st_size != size):
+            return False
+        if not sha:
+            return True
         digest = hashlib.sha256()
-        with open(target, "rb") as handle:
+        with open(path, "rb") as handle:
             for block in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(block)
-        if digest.hexdigest().lower() != WAKE_WHEEL["sha256"].lower():
-            _wake_say("الملف اللي عندي فيه بايتات غلط، هنزّله من الأول مرة واحدة.")
-            _wake_truncate(target, 0)
-            _wake_write_meta(target, {})
-            continue
+        return digest.hexdigest().lower() == sha.lower()
+    except OSError:
+        return False
+
+
+def _wake_fetch_all(python) -> str:
+    """بينزّل الملفات الناقصة، ملف ورا ملف، وكل واحد بحجمه ورقمه في الكارت.
+
+    اللي متثبت خلاص على الجهاز بنفس الإصدار مش بيتنزّل تاني.
+    """
+    entries = [("wheel", item) for item in _wake_missing(python)]
+    entries += [("model", item) for item in WAKE_MODELS]
+    total = len(entries)
+    skipped = len(WAKE_WHEELS) - len(entries) + len(WAKE_MODELS)
+    log("wake: %d files to fetch (%d already installed), %d bytes total"
+        % (total, max(0, skipped), WAKE_TOTAL_BYTES))
+    if not total:
         _wake_clear_progress()
-        log("wake: wheel ready %s (%d bytes)" % (target, WAKE_WHEEL["size"]))
-        return str(target), ""
-    return "", "مش قادر أنزّل onnxruntime كامل. جرب تاني لما النت يبقى أحسن."
+        return ""
+    for index, (kind, item) in enumerate(entries, 1):
+        label, filename, url, size, sha = item[0], item[1], item[2], item[3], item[4]
+        if _wake_cancel.is_set():
+            return "اتلغى"
+        path = WAKE_DIR / filename
+        if _wake_file_ok(path, size, sha):
+            continue
+        shown = "%s (%d من %d)" % (label, index, total)
+        problem = _wake_download(url, path, size, shown)
+        if problem:
+            return problem
+        for attempt in range(2):
+            if _wake_file_ok(path, size, sha):
+                break
+            if attempt == 0:
+                _wake_say("ملف %s فيه بايتات غلط، هنزّله من الأول مرة واحدة." % label)
+                _wake_truncate(path, 0)
+                _wake_write_meta(path, {})
+                problem = _wake_download(url, path, size, shown)
+                if problem:
+                    return problem
+        else:
+            return "مش قادر أنزّل %s كامل. جرب تاني لما النت يبقى أحسن." % label
+    _wake_clear_progress()
+    log("wake: all %d files ready" % total)
+    return ""
 
 
 def _wake_package_name(line: str) -> str:
@@ -1519,17 +1750,12 @@ def _wake_pip_stream(python, pip_args):
     return code, "\n".join(tail[-20:])
 
 
-def _wake_pip_once(python, wheel: str = ""):
-    """محاولة تثبيت واحدة. الويل اللي نزّلناه بيتثبت من القرص من غير إنترنت،
-    وبعد كده المكتبات الصغيرة بس اللي بتيجي من النت."""
-    if wheel:
-        code, blob = _wake_pip_stream(python, ["--no-index", "--no-deps", wheel])
-        if code != 0:
-            return code, blob
-    code, blob = _wake_pip_stream(python, ["--upgrade"] + list(WAKE_PACKAGES))
-    if code != 0:
-        return code, blob
-    return _wake_pip_stream(python, list(WAKE_DEPS))
+def _wake_pip_once(python):
+    """بيثبت الملفات اللي نزّلناها من القرص، من غير أي إنترنت خالص."""
+    paths = [str(WAKE_DIR / item[1]) for item in _wake_missing(python)]
+    if not paths:
+        return 0, ""
+    return _wake_pip_stream(python, ["--no-index", "--no-deps", "--upgrade"] + paths)
 
 
 def _wake_install(python) -> str:
@@ -1548,7 +1774,7 @@ def _wake_install(python) -> str:
 
 
 def _wake_install_locked(python) -> str:
-    wheel, problem = _wake_wheel_file()
+    problem = _wake_fetch_all(python)
     if problem:
         return "" if problem == "اتلغى" else problem
     attempt = 0
@@ -1560,7 +1786,7 @@ def _wake_install_locked(python) -> str:
             _wake_say("بثبّت المكتبات… أول مرة ممكن تاخد وقت.")
         else:
             _wake_say("بحاول التثبيت تاني (محاولة %d)…" % attempt)
-        code, blob = _wake_pip_once(python, wheel)
+        code, blob = _wake_pip_once(python)
         if code == 0:
             _wake_say("المكتبات اتثبتت.")
             return ""
@@ -1599,13 +1825,27 @@ def _wake_pump(process) -> None:
         _wake_say("الاستماع وقف.")
 
 
+WAKE_PROBE = (
+    "import sys, types\n"
+    "stub = types.ModuleType('openwakeword.custom_verifier_model')\n"
+    "stub.train_custom_verifier = lambda *a, **k: None\n"
+    "sys.modules['openwakeword.custom_verifier_model'] = stub\n"
+    "import sounddevice, numpy, google.genai\n"
+    "from openwakeword.model import Model\n"
+    "print('ok')\n"
+)
+
+
 def _wake_installed(python) -> bool:
-    """هل المكتبات متثبتة على بايثون 3.12؟ بنسأل البايثون نفسه."""
+    """هل المكتبات وملفات الموديل موجودة؟ بنسأل بايثون 3.12 نفسه."""
     if _wake_ready.get("ok"):
         return True
+    for filename in WAKE_MODEL_FILES:
+        if not (WAKE_DIR / filename).exists():
+            return False
     try:
         result = subprocess.run(
-            python + ["-c", "import sounddevice, numpy, openwakeword, google.genai"],
+            python + ["-c", WAKE_PROBE],
             capture_output=True, text=True, timeout=120,
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
@@ -1625,7 +1865,7 @@ def _wake_launch(python):
         env["GEMINI_API_KEY"] = keys[0]
     command = python + [str(WAKE_DIR / WAKE_SCRIPT), "--port", str(_server_port["port"]),
                         "--model", MODEL, "--wake-model", WAKE_MODEL,
-                        "--phrase", WAKE_PHRASE]
+                        "--phrase", WAKE_PHRASE, "--model-dir", str(WAKE_DIR)]
     try:
         process = subprocess.Popen(
             command, cwd=str(WAKE_DIR), env=env,
