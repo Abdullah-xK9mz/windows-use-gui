@@ -2450,25 +2450,50 @@ def _wake_fetch_all(python, items=None) -> str:
 
 
 def _wake_extract_models() -> str:
-    """بتفك ملف موديل العربي مرة واحدة جنب البرنامج. بترجع رسالة خطأ أو ""."""
+    """بتفك موديل العربي، بس بعد ما تتأكد إن الملف سليم بالحجم والبصمة.
+
+    ملف ناقص أو بايظ مايتفكش أبدًا: الناقص بيكمّل تحميله، والبايظ بيتشال
+    وينزل من الأول. ولو الفك فشل لأي سبب، الفولدر الناقص بيتشال كله.
+    """
+    import shutil
     import zipfile
 
     if all((WAKE_MODELS_DIR / folder).is_dir() for folder in ARABIC_DIRS):
         return ""
-    for item in (ARABIC_MODEL,):
-        label, filename = item[0], item[1]
-        path = WAKE_DIR / filename
-        if not path.is_file():
-            continue            # لسه مااتنزّلش: بيتنزّل في خطوة التثبيت
-        _wake_say("بفك ملف %s…" % label)
-        try:
-            WAKE_MODELS_DIR.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(path) as archive:
-                archive.extractall(WAKE_MODELS_DIR)
-        except Exception as exc:                    # noqa: BLE001
-            log("wake: extract failed %s: %s" % (filename, exc))
-            return "مش قادر أفك ملف %s (%s)." % (label, type(exc).__name__)
-        log("wake: extracted %s into %s" % (filename, WAKE_MODELS_DIR))
+    label, filename, url, size, sha = ARABIC_MODEL[:5]
+    path = WAKE_DIR / filename
+    if not path.is_file():
+        return ""                     # لسه مااتنزّلش خالص
+    try:
+        have = path.stat().st_size
+    except OSError:
+        return ""
+    if not _wake_file_ok(path, size, sha):
+        if have >= size:
+            # الحجم كامل والبصمة غلط: الملف بايظ، بنمسحه وينزل من الأول
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            log("wake: arabic model hash mismatch at full size, deleted")
+            _wake_say("ملف موديل العربي نازل بايظ، هنزّله تاني من الأول.")
+        else:
+            log("wake: arabic model incomplete %d/%d, not unpacking" % (have, size))
+        return ""                     # مش بنفك حاجة ناقصة
+    _wake_say("بفك موديل العربي…")
+    try:
+        WAKE_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(path) as archive:
+            archive.extractall(WAKE_MODELS_DIR)
+    except Exception as exc:                        # noqa: BLE001
+        log("wake: extract failed %s: %s" % (filename, exc))
+        shutil.rmtree(WAKE_MODELS_DIR, ignore_errors=True)
+        return "مش قادر أفك موديل العربي. هجرب تاني لوحده."
+    if not all((WAKE_MODELS_DIR / folder).is_dir() for folder in ARABIC_DIRS):
+        shutil.rmtree(WAKE_MODELS_DIR, ignore_errors=True)
+        log("wake: extract left no model folder, cleaned up")
+        return "مش قادر أفك موديل العربي. هجرب تاني لوحده."
+    log("wake: extracted %s into %s" % (filename, WAKE_MODELS_DIR))
     _wake_say("موديل العربي جاهز.")
     return ""
 
@@ -2590,6 +2615,16 @@ def _wake_arabic_worker() -> None:
             if problem:
                 log("wake: arabic model download failed: %s" % problem)
                 if _wake_cancel.wait(120):
+                    return
+                continue
+            if not _wake_file_ok(model, ARABIC_MODEL[3], ARABIC_MODEL[4]):
+                try:
+                    model.unlink()
+                except OSError:
+                    pass
+                log("wake: arabic model failed its hash after download, deleted")
+                _wake_say("ملف موديل العربي نازل بايظ، هنزّله تاني من الأول.")
+                if _wake_cancel.wait(10):
                     return
                 continue
         problem = _wake_extract_models()
