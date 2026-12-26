@@ -85,7 +85,7 @@ WAKE_PY_FILE = "wake_python.txt"
 # نداء الاسم: موديل جاهز مجاني من openwakeword، شغال من غير إنترنت.
 WAKE_MODEL = "hey_jarvis"             # الإنجليزي: بيشتغل على طول، ملفاته صغيرة
 WAKE_PHRASE_EN = "Hey Jarvis"
-WAKE_PHRASE = "يا بي سي"                # العربي: بيشتغل أول ما موديله يخلص
+WAKE_PHRASE = "يا اينو"                 # العربي: بيشتغل أول ما موديله يخلص
 # الاستنى بين محاولات التثبيت (ثواني)، وبعد آخر واحدة كل نص ساعة، من غير حد أقصى.
 WAKE_WAITS = (60, 120, 300, 600, 1200)
 WAKE_WAIT_MAX = 1800
@@ -859,6 +859,91 @@ def _run_batch(tasks) -> None:
     log("batch finished after %d/%d tasks%s" % (done, total, " (stopped)" if stopped else ""))
 
 
+VOICE_PROMPT = (
+    "التسجيل ده من مايك، وبيبدأ بكلمة التنبيه «{phrase}». "
+    "اكتب اللي بعدها بس: طلب المستخدم زي ما قاله بالحرف، بالمصري، "
+    "في سطر واحد، من غير شرح ومن غير علامات ترقيم زايدة. "
+    "لو اللي بعد كلمة التنبيه مش كلام مفهوم اكتب كلمة واحدة: فاضي"
+)
+
+
+def _transcribe(audio: bytes) -> str:
+    """بيحوّل التسجيل لنص بالمصري بموديل Gemini. بيرجع '' لو مفهمش."""
+    keys = _read_keys()
+    if not keys:
+        return ""
+    for key in keys:
+        for model in _model_chain(RUN_MODEL):
+            try:
+                from google import genai
+                from google.genai import types
+
+                client = genai.Client(api_key=key)
+                response = client.models.generate_content(
+                    model=model,
+                    contents=[types.Part.from_bytes(data=audio, mime_type="audio/wav"),
+                              VOICE_PROMPT.replace("{phrase}", WAKE_PHRASE)])
+                text = (getattr(response, "text", "") or "").strip()
+            except Exception as exc:
+                detail = "%s: %s" % (type(exc).__name__, exc)
+                log("voice transcription failed on %s (%s)" % (model, detail[:160]))
+                if _is_quota_error(detail) or _is_model_error(detail):
+                    continue
+                return ""
+            text = " ".join(text.split())
+            if text.strip(" .،") in ("فاضي", "فاضيه", ""):
+                return ""
+            return text
+    return ""
+
+
+def _run_voice(audio: bytes, vosk_text: str, gen=None) -> None:
+    """التسجيل: تجربة سريعة على نص الموديل الصغير، وبعدها موديل أكبر."""
+    if gen is None:
+        gen = _cancel["gen"]
+    heard = (vosk_text or "").strip()
+    if heard:
+        fast_answer = _fast_command(heard)
+        if fast_answer is not None:
+            log("voice fast path: %r -> %s" % (heard[:80], fast_answer[:120]))
+            _finish_run(fast_answer, "", "", gen, heard)
+            return
+    with _lock:
+        _state["slow"] = "بحوّل اللي قلته لنص…"
+    text = _transcribe(audio)
+    with _lock:
+        _state["slow"] = ""
+    if not text:
+        _finish_run("مسمعتش كلام واضح، جرّب تاني.", "", "", gen, heard)
+        return
+    log("voice heard: %s" % text[:160])
+    _run_task(text, RUN_MODE, RUN_MODEL, THINKING, gen, heard=text)
+
+
+def start_voice(audio: bytes, vosk_text: str = "") -> bool:
+    """بتستقبل تسجيل من المستمع وتبدأ مهمة منه. False لو فيه حاجة شغالة."""
+    with _lock:
+        if _state["status"] == "running" or _state["batch_active"]:
+            return False
+        _cancel["event"].clear()
+        gen = _cancel["gen"]
+        _state.update(
+            status="running",
+            task=(vosk_text or "🎤").strip() or "🎤",
+            mode=RUN_MODE,
+            model=RUN_MODEL,
+            started_at=time.time(),
+            finished_at=None,
+            answer="",
+            error="",
+            detail="",
+            heard="",
+        )
+    log("voice task started: %s" % (vosk_text or "")[:120])
+    threading.Thread(target=_run_voice, args=(audio, vosk_text, gen), daemon=True).start()
+    return True
+
+
 def start_task(task: str, level: str = "") -> bool:
     """بتبدأ مهمة واحدة. البارامتر level متساب بس عشان الصفحات القديمة اللي
     لسه بتبعته، ومش بيغيّر حاجة: الإعداد ثابت لكل المهام."""
@@ -1299,7 +1384,7 @@ def _plain_error(message: str, detail: str = ""):
             "«تفاصيل تقنية» اللي تحت."), detail or text
 
 
-def _record_run(status: str, answer: str, error: str, detail: str) -> None:
+def _record_run(status: str, answer: str, error: str, detail: str, heard: str = "") -> None:
     """بتكتب نتيجة مهمة في الحالة وتضيف كارت في الصفحة."""
     finished_at = time.time()
     log("task finished: status=%s error=%s in %d ms"
@@ -1314,6 +1399,7 @@ def _record_run(status: str, answer: str, error: str, detail: str) -> None:
         _state["error"] = error
         _state["detail"] = detail
         _state["finished_at"] = finished_at
+        _state["heard"] = heard or ""
         _state["run_id"] = _run_seq
         _state["task_ms"] = int(max(0.0, finished_at - started_at) * 1000.0)
         runs = _state.setdefault("runs", [])
@@ -1323,12 +1409,13 @@ def _record_run(status: str, answer: str, error: str, detail: str) -> None:
             "answer": answer,
             "error": error,
             "detail": detail,
+            "heard": heard or "",
             "elapsed": int(finished_at - started_at),
         })
         del runs[:-MAX_RUNS]
 
 
-def _finish_run(answer: str, error: str, detail: str, gen=None) -> None:
+def _finish_run(answer: str, error: str, detail: str, gen=None, heard: str = "") -> None:
     """بتقفل المهمة: بتسجّل النتيجة والوقت وتحدّث الصفحة.
 
     gen رقم الإلغاء اللي كان وقت بداية الشغل: لو المستخدم لغى في النص، الرقم
@@ -1345,7 +1432,7 @@ def _finish_run(answer: str, error: str, detail: str, gen=None) -> None:
     log("task finished: status=%s error=%s in %d ms"
         % ("error" if error else "done", (error or "")[:200],
            max(0.0, finished_at - (_state.get("started_at") or finished_at)) * 1000.0))
-    _record_run("error" if error else "done", answer, error, detail)
+    _record_run("error" if error else "done", answer, error, detail, heard)
 
 
 def cancel_task() -> bool:
@@ -1367,25 +1454,26 @@ def cancel_task() -> bool:
     return True
 
 
-def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING, gen=None) -> None:
+def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING, gen=None,
+              heard: str = "") -> None:
     """بتنفّذ المهمة: الأوامر المعروفة بتتنفذ على طول، والباقي بيروح للموديل."""
     if gen is None:
         gen = _cancel["gen"]
     fast_answer = _fast_command(task)
     if fast_answer is not None:
         log("fast path: %r -> %s" % (task[:80], fast_answer[:120]))
-        _finish_run(fast_answer, "", "", gen)
+        _finish_run(fast_answer, "", "", gen, heard)
         return
     planned, needs_loop, plan_error = _run_planned(task)
     if planned is _CANCELLED:
         log("planned command cancelled before it finished")
         return
     if planned is not None:
-        _finish_run(planned, "", "", gen)
+        _finish_run(planned, "", "", gen, heard)
         return
     if plan_error and ARABIC.search(plan_error):
         # رسالة من عندنا (مفيش مفتاح مثلًا): نقولها زي ما هي بدل ما نجرب لوب
-        _finish_run("", plan_error, "", gen)
+        _finish_run("", plan_error, "", gen, heard)
         return
     if needs_loop:
         with _lock:
@@ -1395,7 +1483,7 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING, gen=None) 
     answer, error, detail = _run_model_task(task, mode, model, thinking)
     with _lock:
         _state["slow"] = ""
-    _finish_run(answer, error, detail, gen)
+    _finish_run(answer, error, detail, gen, heard)
 
 
 # --------------------------------------- الموديل مرة واحدة: بيطلع الأمر وننفذه
@@ -1712,6 +1800,7 @@ WAKE_LISTENER_SOURCE = r'''#!/usr/bin/env python3
 """
 
 import argparse
+import collections
 import io
 import json
 import os
@@ -1745,10 +1834,9 @@ SILENCE_SECONDS = 1.2
 MAX_SECONDS = 12.0
 MIN_SECONDS = 0.6
 
-PROMPT = (
-    "اكتب الكلام اللي في التسجيل زي ما هو، بالعربي المصري، من غير أي شرح "
-    "ومن غير علامات. لو مفيش كلام مفهوم اكتب كلمة واحدة: فاضي"
-)
+# مدة الصوت اللي بنحتفظ بيه قبل ما نلقط كلمة التنبيه، عشان التسجيل
+# يبقى فيه الاسم والطلب كاملين من غير ما نستنى الموديل يخلص الجملة.
+PREROLL_SECONDS = 2.0
 
 
 def say(text: str) -> None:
@@ -1769,15 +1857,26 @@ def say(text: str) -> None:
 
 # الكلمات اللي الموديل مسموح يسمعها: كلمة التنبيه واختلافاتها. الحصر ده هو
 # اللي بيخلّي استهلاك المعالج قليل والباقي كله بيتجاهل.
-WAKE_GRAMMAR = ("يا بي سي", "يا بيسي", "يا بي اس", "يا بي إس", "بي سي")
-WAKE_FORMS = ("يابيسي", "يابياس", "يابيس", "يابي", "بيسي", "بياس", "بي سي")
+# الصيغ اللي بنقبلها كلمة تنبيه: الصيغ الرسمية الأول (بمسافات للقراية)،
+# وبعدها الهجاءات القريبة اللي موديل العربي بيرجّعها فعلاً في التسجيلات
+# (اتقاست على صوت حقيقي: «يا اينو» بترجع «يعينو» أو «يعينه» أو «عيني»
+# أو «هيا انو»). مفيش أي مطابقة تقريبية غير دول.
+WAKE_GRAMMAR = ("يا اينو", "ياينو")
+WAKE_FORMS = tuple("".join(form.split()) for form in WAKE_GRAMMAR) + (
+    "يعينو", "يعينه", "اينو", "اينه")
+# «عيني» كلمة عادية في المصري، فبنقبلها لوحدها بثقة أعلى ومعاها كلام.
+WAKE_SOFT_FORMS = ("عيني", "عينه", "عينو")
+# أول كلمة في الجملة المسموح بعدها بالاسم
+WAKE_HEADS = ("يا", "ياه", "هيا", "هي")
+# تاني كلمة لو الاسم اتقسم على كلمتين
+WAKE_SECONDS = ("اينو", "اينه", "انو", "انه", "ينو", "ينه", "عينو", "عينه")
+WAKE_CONF = 0.35              # أقل ثقة لكلمة من كلمات الاسم (اتقاست: 0.39-1.0)
+WAKE_CONF_SOFT = 0.45         # «عيني» وحدها محتاجة ثقة أعلى
 
 
 def wake_norm(text: str) -> str:
     """توحيد بسيط للعربي قبل المقارنة: همزات وياء وتاء مربوطة وتشكيل."""
     text = (text or "").strip().lower()
-    # الموديل ممكن يسمع "بي سي" حروف لاتيني، فبنوحّدها للعربي
-    text = text.replace("pc", "بي سي")
     for old, new in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي"),
                      ("ـ", "")):
         text = text.replace(old, new)
@@ -1785,20 +1884,56 @@ def wake_norm(text: str) -> str:
     return " ".join(text.split())
 
 
-def wake_match(text: str) -> bool:
-    """هل الكلام بدأ بكلمة التنبيه؟ بنقبل قرب الموديل من الاسم."""
-    norm = wake_norm(text)
-    if not norm:
+def wake_gate(info: dict) -> bool:
+    """القرار النهائي: هل النسخة اللي الموديل طلعها بتبدأ بكلمة التنبيه؟
+
+    بشروط صارمة: الاسم لازم يبقى في أول الكلام (أول كلمة أو أول كلمتين)،
+    والصيغة لازم تبقى واحدة من الصيغ المسجلة، وثقة الكلمات لازم تعدّي الحد
+    اللي اتقاس على تسجيلات حقيقية. أي كلام تاني بيترمي في صمت.
+    """
+    words = [(w.get("word", ""), float(w.get("conf", 0.0)))
+             for w in (info.get("result") or [])]
+    if not words:
+        # بعض النسخ بترجّع نص من غير ثقة: بنقبل المطابقة الصارمة بس
+        text = wake_norm(info.get("text", ""))
+        return bool(text) and text.split()[0] in WAKE_FORMS
+    first, conf_first = wake_norm(words[0][0]), words[0][1]
+    if not first:
         return False
-    words = norm.split()
-    head = "".join(words[:4])
-    for form in WAKE_FORMS:
-        if head.startswith(form.replace(" ", "")):
+    if first in WAKE_FORMS and conf_first >= WAKE_CONF:
+        return True
+    if first in WAKE_SOFT_FORMS and conf_first >= WAKE_CONF_SOFT and len(words) >= 2:
+        return True
+    if first in WAKE_HEADS and len(words) >= 2:
+        second, conf_second = wake_norm(words[1][0]), words[1][1]
+        if conf_first < WAKE_CONF or conf_second < WAKE_CONF:
+            return False
+        if second in WAKE_SECONDS:
             return True
-    if words and words[0] in ("يا", "ياه"):
-        rest = "".join(words[1:4])
-        if "بي" in rest and ("سي" in rest or "اس" in rest):
-            return True
+        return second.startswith(("اين", "ينو", "انو"))
+    return False
+
+
+def wake_quick(text: str) -> bool:
+    """فحص سريع على الكلام اللي لسه بيتقال، عشان نبدأ نسجل على طول.
+
+    ده مش القرار: بيبدأ التسجيل بس، والقرار النهائي من wake_gate على
+    النسخة النهائية. لو النسخة النهائية مش مطابقة، التسجيل بيترمي في صمت.
+    """
+    words = wake_norm(text).split()
+    if not words:
+        return False
+    first = words[0]
+    # «يا» لوحدها بداية أي جملة، فمش بنستخدمها للمطابقة الجزئية
+    if first not in WAKE_HEADS and len(first) >= 2:
+        for form in WAKE_FORMS + WAKE_SOFT_FORMS:
+            if form.startswith(first) or first.startswith(form):
+                return True
+    if first in WAKE_HEADS and len(words) >= 2:
+        second = words[1]
+        for form in WAKE_SECONDS:
+            if form.startswith(second) or second.startswith(form):
+                return True
     return False
 
 
@@ -1813,10 +1948,14 @@ def listen_args():
     return parser.parse_args()
 
 
-def post_task(port: int, text: str) -> None:
-    payload = json.dumps({"task": text}).encode("utf-8")
+def post_voice(port: int, data: bytes, text: str) -> None:
+    """بيبعت التسجيل نفسه للبرنامج، ومعاه اللي الموديل الصغير سمعه."""
+    import base64
+
+    payload = json.dumps({"audio": base64.b64encode(data).decode("ascii"),
+                          "text": text}).encode("utf-8")
     request = urllib.request.Request(
-        "http://127.0.0.1:%d/api/run" % port,
+        "http://127.0.0.1:%d/api/voice" % port,
         data=payload,
         headers={"Content-Type": "application/json"},
     )
@@ -1827,7 +1966,7 @@ def post_task(port: int, text: str) -> None:
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 response.read()
-            say("بعتت المهمة للبرنامج.")
+            say("بعتت التسجيل للبرنامج.")
             return
         except urllib.error.HTTPError as exc:
             if exc.code == 409 and time.time() < deadline:
@@ -1846,6 +1985,22 @@ def post_task(port: int, text: str) -> None:
             return
 
 
+def _command_text(final: dict) -> str:
+    """نص الطلب من غير كلمة التنبيه، من آخر نسخة نهائية للموديل.
+
+    ده للتجربة السريعة بس (الأوامر المعروفة)، والباقي بيروح لموديل أكبر.
+    """
+    words = [w.get("word", "") for w in (final.get("result") or [])]
+    if not words:
+        return ""
+    norm = wake_norm(" ".join(words)).split()
+    if not norm:
+        return ""
+    if norm[0] in WAKE_HEADS and len(norm) >= 2:
+        return " ".join(words[2:]).strip()
+    return " ".join(words[1:]).strip()
+
+
 def wav_bytes(frames) -> bytes:
     import numpy as np
 
@@ -1857,26 +2012,6 @@ def wav_bytes(frames) -> bytes:
         handle.setframerate(SAMPLE_RATE)
         handle.writeframes(audio.astype("<i2").tobytes())
     return buffer.getvalue()
-
-
-_client = {"key": "", "obj": None}
-
-
-def transcribe(api_key: str, model: str, data: bytes) -> str:
-    from google import genai
-    from google.genai import types
-
-    # عميل واحد بيتعاد استخدامه، مش عميل جديد مع كل طلب
-    if _client["obj"] is None or _client["key"] != api_key:
-        _client["obj"] = genai.Client(api_key=api_key)
-        _client["key"] = api_key
-    client = _client["obj"]
-    response = client.models.generate_content(
-        model=model,
-        contents=[types.Part.from_bytes(data=data, mime_type="audio/wav"), PROMPT],
-    )
-    text = (getattr(response, "text", "") or "").strip()
-    return text.replace("فاضي", "").strip(" .،\n")
 
 
 def main() -> int:
@@ -1908,9 +2043,11 @@ def main() -> int:
             sys.modules.setdefault("srt", types.ModuleType("srt"))
             import vosk
             vosk.SetLogLevel(-1)
-            detector = vosk.KaldiRecognizer(
-                vosk.Model(args.vosk_dir), SAMPLE_RATE,
-                json.dumps(list(WAKE_GRAMMAR), ensure_ascii=False))
+            # من غير حصر صيغ: الحصر كان بيخلّي أي كلام يتحوّل لأقرب صيغة من
+            # صيغ الاسم، فكان بيشتغل على أي كلام. دلوقتي الموديل بيسمع عادي،
+            # وإحنا اللي بنرفض أي كلام مش بادئ بالاسم.
+            detector = vosk.KaldiRecognizer(vosk.Model(args.vosk_dir), SAMPLE_RATE)
+            detector.SetWords(True)
             mode = "arabic"
         except Exception as exc:
             say("موديل العربي مش راضي يتحمل (%s)، هسمع بالإنجليزي."
@@ -1960,6 +2097,11 @@ def main() -> int:
     follow_on = False
     loud_run = 0
     started_at = 0.0
+    gate_ok = False          # الاسم اتأكد في النسخة النهائية؟
+    last_final = {}          # آخر نسخة نهائية من الموديل
+    # بنحتفظ بآخر ثانيتين صوت، عشان لما نلقط الاسم نبدأ التسجيل من قبلها
+    # شوية بدل ما نستنى الموديل يخلص الجملة كلها.
+    preroll = collections.deque(maxlen=max(1, int(PREROLL_SECONDS / FRAME_SECONDS)))
     try:
         while True:
             block, overflowed = stream.read(FRAME)
@@ -1976,11 +2118,13 @@ def main() -> int:
                         loud_run = 0
                     if loud_run >= 3:
                         speaking = True
-                        frames = []
+                        frames = list(preroll) or [block]
                         silent_for = 0.0
-                        recorded_for = 0.0
+                        recorded_for = len(frames) * FRAME_SECONDS
                         loud_run = 0
-                        started_at = now - 3 * FRAME_SECONDS
+                        gate_ok = True       # نافذة المتابعة مش محتاجة الاسم
+                        preroll.clear()
+                        started_at = now - recorded_for
                     continue
                 if follow_until:
                     follow_until = 0.0
@@ -1988,28 +2132,34 @@ def main() -> int:
                         follow_on = False
                         say("@@follow@@ off")
                     say("خلص وقت المتابعة. قول «%s» لو عايز حاجة تانية." % args.phrase)
+                preroll.append(block)
                 predict_started = time.time()
+                final_hit = False
                 try:
                     if mode == "arabic":
                         if detector.AcceptWaveform(block.tobytes()):
-                            heard = json.loads(detector.Result()).get("text", "")
-                            detector.Reset()
+                            last_final = json.loads(detector.Result())
+                            final_hit = wake_gate(last_final)
+                            hit = final_hit
                         else:
                             heard = json.loads(detector.PartialResult()).get("partial", "")
-                        hit = wake_match(heard)
+                            hit = wake_quick(heard)
                     else:
                         scores = detector.predict(block)
-                        hit = bool(scores) and max(float(v) for v in scores.values()) >= WAKE_THRESHOLD
+                        final_hit = bool(scores) and max(float(v) for v in scores.values()) >= WAKE_THRESHOLD
+                        hit = final_hit
                 except Exception:
                     hit = False
                 detect_total += time.time() - predict_started
                 detect_count += 1
                 if hit:
                     speaking = True
-                    frames = [block]
+                    frames = list(preroll) or [block]
+                    preroll.clear()
                     silent_for = 0.0
-                    recorded_for = FRAME_SECONDS
-                    started_at = now
+                    recorded_for = len(frames) * FRAME_SECONDS
+                    gate_ok = final_hit
+                    started_at = now - recorded_for
                 continue
 
             frames.append(block)
@@ -2018,6 +2168,15 @@ def main() -> int:
                 silent_for += FRAME_SECONDS
             else:
                 silent_for = 0.0
+            # الموديل ممكن يخلّص جملة وهو لسه بيتكلم: بنشوف الاسم اتأكد ولا لأ
+            if mode == "arabic":
+                try:
+                    if detector.AcceptWaveform(block.tobytes()):
+                        last_final = json.loads(detector.Result())
+                        if wake_gate(last_final):
+                            gate_ok = True
+                except Exception:
+                    pass
             done = (silent_for >= SILENCE_SECONDS and recorded_for >= MIN_SECONDS)
             if not (done or recorded_for >= MAX_SECONDS):
                 continue
@@ -2026,32 +2185,30 @@ def main() -> int:
             record_done = time.time()
             if recorded_for < MIN_SECONDS:
                 say("مفيش كلام، بسمع تاني.")
+                frames = []
+                gate_ok = False
+                continue
+            if mode == "arabic" and not gate_ok:
+                # الكلام مش بادئ بكلمة التنبيه: بيترمي في صمت، مفيش كارت
+                # ومفيش نافذة متابعة.
+                frames = []
                 continue
             data = wav_bytes(frames)
             frames = []
-            say("بحوّله نص…")
-            stt_started = time.time()
-            try:
-                text = transcribe(api_key, args.model, data)
-            except Exception as exc:
-                say("مقدرتش أحوّل التسجيل نص (%s)." % type(exc).__name__)
-                continue
-            stt_done = time.time()
-            if not text:
-                say("مسمعتش كلام واضح، بسمع تاني.")
-                continue
-            say("فهمت: " + (text if len(text) <= 120 else text[:120] + "…"))
-            post_task(args.port, text)
+            gate_ok = False
+            vosk_text = _command_text(last_final)
+            say("بعتت التسجيل للبرنامج.")
+            post_voice(args.port, data, vosk_text)
             posted = time.time()
-            # الأرقام بالملي ثانية: تسجيل، تحويل لنص، إرسال، ومتوسط كلفة
-            # فحص نداء الاسم لكل إطار (عشان نعرف لو الفحص نفسه هو البطء).
+            # الأرقام بالملي ثانية: تسجيل، إرسال، ومتوسط كلفة فحص الاسم لكل
+            # إطار (عشان نعرف لو الفحص نفسه هو البطء).
             wake_ms = (detect_total / detect_count * 1000.0) if detect_count else 0.0
             detect_total = 0.0
             detect_count = 0
             say("@@timing@@ rec=%d stt=%d post=%d wake=%d audio=%d"
                 % (max(0.0, record_done - started_at) * 1000.0,
-                   (stt_done - stt_started) * 1000.0,
-                   (posted - stt_done) * 1000.0,
+                   0,
+                   (posted - record_done) * 1000.0,
                    wake_ms, len(data)))
             follow_until = time.time() + FOLLOWUP_SECONDS
             if not follow_on:
@@ -3486,6 +3643,10 @@ def _launch_new_instance() -> None:
     """بيفتح نسخة جديدة من البرنامج بنفس البايثون اللي شغال بيه دلوقتي."""
     env = dict(os.environ)
     env["WINDOWS_USE_GUI_NO_BROWSER"] = "1"  # الصفحة المفتوحة هي اللي هتعيد تحميل نفسها
+    # نفس البورت اللي الصفحة فاتحة عليه، وعلامة إن ده إعادة تشغيل بعد تحديث:
+    # النسخة الجديدة لازم تستنى القديمة تقفل بدل ما تفتكر إن فيه نسخة شغالة وتخرج.
+    env["WINDOWS_USE_GUI_PORT"] = str(_server_port["port"])
+    env["WINDOWS_USE_GUI_RESTART"] = "1"
     flags = 0
     if os.name == "nt":
         flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
@@ -3575,6 +3736,26 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not start_batch(tasks):
                 self._json(409, {"error": "فيه مهمة أو قائمة شغالة بالفعل. استنى تخلص الأول."})
+                return
+            self._json(200, snapshot())
+        elif path == "/api/voice":
+            import base64
+
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                self._json(400, {"error": "الطلب مش مفهوم."})
+                return
+            try:
+                audio = base64.b64decode(payload.get("audio") or "")
+            except Exception:
+                audio = b""
+            if not audio:
+                self._json(400, {"error": "التسجيل مش واضح."})
+                return
+            text = str(payload.get("text") or "").strip()[:MAX_TASK_CHARS]
+            if not start_voice(audio, text):
+                self._json(409, {"error": "فيه مهمة شغالة بالفعل. استنى تخلص الأول."})
                 return
             self._json(200, snapshot())
         elif path == "/api/wake/start":
@@ -3741,7 +3922,15 @@ def main() -> int:
         log("startup failed: index.html missing")
         return 1
 
-    if _already_running(PORT):
+    restarting = os.environ.get("WINDOWS_USE_GUI_RESTART") == "1"
+    try:
+        wanted_port = int(os.environ.get("WINDOWS_USE_GUI_PORT") or PORT)
+    except ValueError:
+        wanted_port = PORT
+    # في إعادة التشغيل مبنفتكرش أبدًا إن فيه نسخة شغالة: النسخة القديمة هي
+    # اللي طلبت مننا نفتح، ولو سألناها ممكن نلاقيها لسه بترد ونقفل ونفضل
+    # من غير برنامج (ده اللي كان بيخلّي الصفحة تقول "البرنامج مش شغال").
+    if not restarting and _already_running(PORT):
         url = "http://%s:%d/" % (HOST, PORT)
         log("already running, opening the page only")
         if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
@@ -3756,13 +3945,18 @@ def main() -> int:
         return 0
 
     server = None
-    port = PORT
-    for candidate in (PORT, 8766, 8767, 8768, 0):
+    port = wanted_port
+    # البورت المطلوب الأول، وبعد ما القديمة تقفل بنعيد المحاولة شوية قبل ما
+    # ننط لبورت تاني (الصفحة المفتوحة بتفضل على نفس البورت).
+    candidates = [wanted_port] * 25 + [8766, 8767, 8768, 0]
+    for candidate in candidates:
         try:
             server = ThreadingHTTPServer((HOST, candidate), Handler)
             port = server.server_address[1]
             break
         except OSError:
+            if candidate == wanted_port:
+                time.sleep(0.2)
             continue
     if server is None:
         print("Could not start the local server on 127.0.0.1")
