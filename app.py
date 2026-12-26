@@ -1560,23 +1560,60 @@ SEARCH_FILLERS = ("في جوجل", "على جوجل", "في يوتيوب", "عل
 FAST_TRIGGERS = ("افتح", "فتح", "شغل", "وريني", "روح", "ادخل", "اقفل", "قفل", "سكر")
 # الكلمات اللي مسموح تبقى مع الأمر من غير ما نعتبره جملة أكبر
 COMMAND_FILLERS = ("لي", "ليا", "من", "فضلك", "لو", "سمحت", "بسرعة", "دلوقتي",
-                   "حالا", "الان", "بقى", "يا", "كده", "شوية", "بس")
+                   "حالا", "الان", "بقى", "يا", "كده", "شوية", "بس",
+                   "علي", "علي الموقع", "في", "جوه", "علي طول",
+                   "ال", "و", "ب", "ل", "ف")
+
+
+# الأفعال اللي ليها نفس المعنى: بنحوّل أول كلمة في الجملة لصيغة واحدة
+FAST_VERBS = {
+    "افتح": "افتح", "فتح": "افتح", "شغل": "افتح", "روح": "افتح", "ادخل": "افتح",
+    "خش": "افتح", "خود": "افتح", "هات": "افتح",
+    "اقفل": "اقفل", "قفل": "اقفل", "سكر": "اقفل", "اطفي": "اقفل", "وقف": "اقفل",
+    "اعرض": "اعرض", "وريني": "اعرض", "ايه": "اعرض", "قولي": "اعرض", "شوف": "اعرض",
+    "اعمل": "اعمل", "انشئ": "اعمل", "نشئ": "اعمل", "سوي": "اعمل", "عمل": "اعمل",
+    "زود": "زود", "علي": "زود", "ارفع": "زود", "كبر": "زود",
+    "قلل": "قلل", "وطي": "قلل", "نزل": "قلل", "صغر": "قلل",
+    "ابحث": "ابحث", "بحث": "ابحث", "دور": "ابحث", "سيرش": "ابحث",
+}
+# كلام زيادة بيتشال قبل المطابقة
+FAST_NOISE = ("لو سمحت", "من فضلك", "بليز", "ممكن", "يا اسطي", "يا عم", "يا باشا",
+              "بقى", "دلوقتي", "حالا", "كده", "شوية", "بسرعة")
+
+
+def _fast_loosen(text: str) -> str:
+    """بتوسّع المطابقة: بتشيل الحشو وبتوحّد الفعل الأول.
+
+    «خش على يوتيوب» بتبقى «افتح علي يوتيوب»، و«ممكن تفتح لي التنزيلات لو سمحت»
+    بتبقى «تفتح لي التنزيلات». كده القريب بيتنفذ بدل ما يقع.
+    """
+    out = text or ""
+    for noise in FAST_NOISE:
+        out = out.replace(_fast_norm(noise), " ")
+    words = [word for word in out.split() if word]
+    if words:
+        first = words[0]
+        if first.startswith("ت") and first[1:] in FAST_VERBS:
+            words[0] = FAST_VERBS[first[1:]]
+        elif first in FAST_VERBS:
+            words[0] = FAST_VERBS[first]
+    return " ".join(words)
 
 
 def _fast_pure(text: str, name: str) -> bool:
     """هل الكلام كله هو الأمر وبس؟
 
-    «افتح المتصفح» أمر، لكن «افتح المتصفح وابحث عن القطط» جملة أكبر: لو
-    نفّذنا النص الأول نبقى ضيّعنا نص الطلب. القاعدة: أي كلمة زيادة مش جزء
-    من الأمر ولا من كلمات الحشو، الكلام كله بيروح للموديل.
+    «افتح المتصفح» أمر، لكن «افتح المتصفح على تيك توك» جملة أكبر: لو نفّذنا
+    النص الأول نبقى ضيّعنا نص الطلب. بنقارن كلمة كلمة، مش نص بنص، عشان «لي»
+    جوه «علي» ماتلخبطش الحساب.
     """
-    rest = text
-    for piece in (name,) + COMMAND_FILLERS + FAST_TRIGGERS:
-        rest = rest.replace(piece, " ")
-    # «ال» و«و» لوحدهم مش كلام زيادة
-    rest = " ".join(word for word in rest.split()
-                    if word not in ("ال", "و", "ب", "ل", "ف"))
-    return rest == ""
+    def bare(word: str) -> str:
+        return word[2:] if word.startswith("ال") and len(word) > 3 else word
+
+    skip = {bare(word) for word in
+            set(COMMAND_FILLERS) | set(FAST_TRIGGERS) | set(name.split())}
+    left = [bare(word) for word in text.split() if bare(word) not in skip]
+    return not left
 
 
 def _fast_search(norm: str):
@@ -1897,7 +1934,7 @@ def _fast_rule_command(norm: str):
              r"(?:فولدر|مجلد)?\s*(?P<path>.*)$", norm)
     if m:
         return _fast_list(m.group("path"))
-    m = grab(r"^افتح\s+(?:فولدر|مجلد)\s+(?P<path>.+)$", norm)
+    m = grab(r"^افتح\s+(?:لي\s+|ليا\s+)?(?:فولدر|مجلد)\s+(?P<path>.+)$", norm)
     if m:
         return _fast_open_path(_fast_path(m.group("path")))
 
@@ -1997,6 +2034,7 @@ def _fast_command(text: str):
     norm = _fast_norm(text)
     if not norm:
         return None
+    norm = _fast_loosen(norm)
 
     # 0) جدول الأوامر الفورية: بحث، مجلدات، ملفات، نظام، إعدادات، معلومات
     answer = _fast_rule_command(norm)
@@ -2158,6 +2196,14 @@ def cancel_task() -> bool:
     return True
 
 
+def _no_match_message(task: str) -> str:
+    """مفيش أمر مطابق: بنقولها بالمصري ونوري الكلام اللي وصل فعلًا."""
+    said = (task or "").strip()
+    return ("مفهمتش الجملة: «%s»\n"
+            "لو ده مش اللي قلته، المشكلة في السماع. ولو هو نفسه، يبقى الأمر ده "
+            "لسه مش في الجدول — قوله بصيغة تانية." % said[:200])
+
+
 def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING, gen=None,
               heard: str = "") -> None:
     """بتنفّذ المهمة: الأوامر المعروفة بتتنفذ على طول، والباقي بيروح للموديل."""
@@ -2167,6 +2213,11 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING, gen=None,
     if fast_answer is not None:
         log("fast path: %r -> %s" % (task[:80], fast_answer[:120]))
         _finish_run(fast_answer, "", "", gen, heard)
+        return
+    if not MODEL_FALLBACK:
+        # مفيش موديل في الطريق: بنقول إننا مفهمناش ونوري اللي وصلنا
+        log("fast path: no match for %r" % task[:80])
+        _finish_run(_no_match_message(task), "", "", gen, heard)
         return
     planned, needs_loop, plan_error = _run_planned(task)
     if planned is _CANCELLED:
@@ -2426,6 +2477,10 @@ PILL = False          # الشريط العايم اتقفل دلوقتي (شك�
 # الصوت كله (الاستماع، المايك، موديل العربي، فحص الصوت) بيتفتح من السطر ده.
 # مقفول دلوقتي: البرنامج بيشتغل بالكتابة والهوت كي. True يرجّعه زي ما كان.
 VOICE = False
+
+# الموديل في آخر الطريق لما الأمر مش في الجدول؟ False = مفيش موديل خالص،
+# والبرنامج بيقول «مفهمتش الجملة» ويعرض اللي سمعه. True يرجّع الموديل.
+MODEL_FALLBACK = False
 PILL_POS_FILE = "pill_pos.txt"
 _pill = {"root": None, "ready": False, "closed": False}
 
@@ -6167,11 +6222,11 @@ def _is_background() -> bool:
     return os.environ.get("WINDOWS_USE_GUI_BACKGROUND") == "1"
 
 
-# المتصفح اللي بيفتح البرنامج: إيدج الأول (الكلام العربي شغال فيه)، وبعده
-# كروم، وبعدهم المتصفح الافتراضي. بريف مابيدعمش تحويل الكلام العربي خالص.
+# المتصفح اللي بيفتح البرنامج: كروم الأول (أدق في العربي، وده اللي جرّبه
+# وطلع أحسن)، وبعده إيدج، وبعدهم المتصفح الافتراضي. بريف مابيدعمش الكلام.
 BROWSER_PATHS = (
-    ("msedge.exe", (("Microsoft", "Edge", "Application", "msedge.exe"),)),
     ("chrome.exe", (("Google", "Chrome", "Application", "chrome.exe"),)),
+    ("msedge.exe", (("Microsoft", "Edge", "Application", "msedge.exe"),)),
 )
 BROWSER_ROOTS = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
 
