@@ -1691,6 +1691,142 @@ APPROVAL_RULES = (
 )
 APPROVAL_WAIT = 120.0
 
+# ------------------------------------------------- الشريط العايم (الحالة)
+# شريط صغير فوق كل حاجة، مابياخدش فوكس ومابيقطعش الكتابة، بيتسحب بالماوس،
+# وفيه زرار وقف بنفس مسار الإلغاء. سطر واحد يفتح ويقفل.
+PILL = True
+PILL_POS_FILE = "pill_pos.txt"
+_pill = {"root": None, "ready": False, "closed": False}
+
+
+def _pill_label(state: dict) -> str:
+    """الكلام اللي بيظهر على الشريط، من حالة البرنامج."""
+    state = state or {}
+    wake = state.get("wake") or {}
+    approval = state.get("approval") or {}
+    if approval.get("pending"):
+        return "مستني موافقة"
+    if state.get("preview"):
+        return "هيبدأ"
+    if state.get("status") == "running":
+        return "بشتغل"
+    if wake.get("follow"):
+        return "بسمعك"
+    if state.get("batch_active"):
+        return "بيشتغل على قائمة"
+    if wake.get("status") in ("installing", "preparing"):
+        return "بيجهّز"
+    return "جاهز"
+
+
+def _pill_read_pos():
+    try:
+        raw = (BASE_DIR / PILL_POS_FILE).read_text(encoding="utf-8").strip()
+        x, y = raw.split(",")
+        return int(x), int(y)
+    except Exception:
+        return None
+
+
+def _pill_save_pos(x: int, y: int) -> None:
+    try:
+        (BASE_DIR / PILL_POS_FILE).write_text("%d,%d" % (x, y), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _pill_run() -> None:
+    """بتفتح الشريط وتفضل تحدّثه. أي فشل هنا بيتسجل ومابيأثرش على البرنامج."""
+    if not PILL or os.name != "nt":
+        return
+    try:
+        import tkinter as tk
+    except Exception as exc:                       # noqa: BLE001
+        log("pill: tkinter missing (%s)" % exc)
+        return
+    try:
+        root = tk.Tk()
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        root.configure(bg="#12333a")
+        pos = _pill_read_pos() or (40, 40)
+        root.geometry("+%d+%d" % pos)
+
+        label = tk.Label(root, text="جاهز", bg="#12333a", fg="#eaf4f4",
+                         font=("Segoe UI", 10, "bold"), padx=10, pady=6)
+        label.pack(side="left")
+        stop = tk.Button(root, text="قف", command=lambda: cancel_task(),
+                         bg="#fdecea", fg="#7a2018", relief="flat",
+                         font=("Segoe UI", 10, "bold"), padx=8, pady=2,
+                         activebackground="#fbd9d4")
+        stop.pack(side="right", padx=(0, 6), pady=4)
+
+        # مابياخدش فوكس ومابيظهرش في شريط المهام
+        try:
+            import ctypes
+
+            GWL_EXSTYLE = -20
+            WS_EX_NOACTIVATE = 0x08000000
+            WS_EX_TOOLWINDOW = 0x00000080
+            hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            ctypes.windll.user32.SetWindowLongW(
+                hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+        except Exception as exc:                   # noqa: BLE001
+            log("pill: noactivate failed (%s)" % exc)
+
+        drag = {"x": 0, "y": 0}
+        def start_drag(event):
+            drag["x"], drag["y"] = event.x, event.y
+        def do_drag(event):
+            x = root.winfo_x() + event.x - drag["x"]
+            y = root.winfo_y() + event.y - drag["y"]
+            root.geometry("+%d+%d" % (x, y))
+            _pill_save_pos(x, y)
+        label.bind("<Button-1>", start_drag)
+        label.bind("<B1-Motion>", do_drag)
+        stop.bind("<Button-1>", lambda event: None)
+
+        _pill["root"] = root
+        _pill["ready"] = True
+        log("pill: shown at %d,%d" % pos)
+
+        def tick():
+            if _pill["closed"]:
+                try:
+                    root.destroy()
+                except Exception:
+                    pass
+                return
+            try:
+                text = _pill_label(snapshot())
+                if label.cget("text") != text:
+                    label.configure(text=text)
+                busy = (snapshot().get("status") == "running")
+                stop.configure(state=("normal" if busy else "disabled"))
+            except Exception as exc:               # noqa: BLE001
+                log("pill: tick failed (%s)" % exc)
+            root.after(700, tick)
+
+        root.after(700, tick)
+        root.mainloop()
+    except Exception as exc:                       # noqa: BLE001
+        log("pill: failed (%s)" % exc)
+    finally:
+        _pill["ready"] = False
+        _pill["root"] = None
+
+
+def _pill_start() -> None:
+    if not PILL or os.name != "nt" or _pill["ready"]:
+        return
+    threading.Thread(target=_pill_run, daemon=True).start()
+
+
+def _pill_stop() -> None:
+    _pill["closed"] = True
+
+
 # ---------------------------------------------------------------- المؤشر
 # المؤشر الأزرق اللي بيقف على مكان الحركة قبلها. سطر واحد يفتح ويقفل:
 # لو عمل أي مشكلة على جهازه، خليها False وخلص. مش بيتشغّل غير على ويندوز.
@@ -4308,6 +4444,7 @@ def main() -> int:
     threading.Thread(target=_prepare_setup, daemon=True).start()
     threading.Thread(target=_wake_autostart, daemon=True).start()
     threading.Thread(target=_esc_hotkey, daemon=True).start()
+    _pill_start()
 
     if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
         threading.Timer(0.3, lambda: _open_browser(url)).start()
@@ -4317,6 +4454,7 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        _pill_stop()
         _awake_off()
         server.server_close()
 
