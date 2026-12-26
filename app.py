@@ -82,8 +82,8 @@ WAKE_SCRIPT = "wake_listener.py"
 # بايثون تاني. الملف مش بيتنزّل من جيتهاب ومش بيتكتب من التحديث.
 WAKE_PY_FILE = "wake_python.txt"
 # نداء الاسم: موديل جاهز مجاني من openwakeword، شغال من غير إنترنت.
-WAKE_MODEL = "hey_jarvis"
-WAKE_PHRASE = "Hey Jarvis"
+WAKE_MODEL = "vosk-small-ar"          # موديل صغير عربي، بيشتغل من غير نت
+WAKE_PHRASE = "يا بي سي"
 # الاستنى بين محاولات التثبيت (ثواني)، وبعد آخر واحدة كل نص ساعة، من غير حد أقصى.
 WAKE_WAITS = (60, 120, 300, 600, 1200)
 WAKE_WAIT_MAX = 1800
@@ -110,22 +110,14 @@ WAKE_WHEELS = (
      "https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl",
      12580189,
      "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30", "2.5.5"),
-    ("openwakeword", "openwakeword-0.6.0-py3-none-any.whl",
-     "https://files.pythonhosted.org/packages/8a/33/dafd6822bebe463a9098951d06a0d88fb4f8c946ce087025bc4fa132e533/openwakeword-0.6.0-py3-none-any.whl",
-     60690,
-     "6f423a4e3ae9dd0e3cd12b50ff8abf69679f687b4ab349d7c82c021c0e2abc9d", "0.6.0"),
-    ("flatbuffers", "flatbuffers-26.12.11-py3-none-any.whl",
-     "https://files.pythonhosted.org/packages/e6/7f/bcc7654037a71c703a330be75a85a76b0b548c8d0edbfe092a662d268724/flatbuffers-26.12.11-py3-none-any.whl",
-     30962,
-     "d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3", "26.12.11"),
+    ("vosk", "vosk-0.3.45-py3-none-win_amd64.whl",
+     "https://files.pythonhosted.org/packages/c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/vosk-0.3.45-py3-none-win_amd64.whl",
+     13997596,
+     "6994ddc68556c7e5730c3b6f6bad13320e3519b13ce3ed2aa25a86724e7c10ac", "0.3.45"),
     ("packaging", "packaging-26.4-py3-none-any.whl",
      "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
      140049,
      "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2", "26.4"),
-    ("protobuf", "protobuf-7.37.1-cp310-abi3-win_amd64.whl",
-     "https://files.pythonhosted.org/packages/42/58/ad17a11e101083565f338e9d21aa31bff4a10a81cbfec25f3dc6153bee11/protobuf-7.37.1-cp310-abi3-win_amd64.whl",
-     473735,
-     "95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8", "7.37.1"),
     ("tqdm", "tqdm-4.70.2-py3-none-any.whl",
      "https://files.pythonhosted.org/packages/62/3b/1be88874b4a3ba59026e1eb28bf3a1e9b56641162e86cbfd38baeb3282d9/tqdm-4.70.2-py3-none-any.whl",
      80326,
@@ -230,27 +222,19 @@ WAKE_WHEELS = (
      "https://files.pythonhosted.org/packages/e9/44/75a9c9421471a6c4805dbf2356f7c181a29c1879239abab1ea2cc8f38b40/sniffio-1.3.1-py3-none-any.whl",
      10235,
      "2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2", "1.3.1"),
-    ("onnxruntime", "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
-     "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
-     16698767,
-     "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40", "1.32.0"),
-)
+    )
+# موديل العربي: ملف مضغوط واحد بيتنزّل بنفس الطريقة (بالبايت والبصمة)، وبيتفك
+# مرة واحدة جنب البرنامج. اسم الفولدر بعد الفك هو اللي بنشغّل عليه.
 WAKE_MODELS = (
-    ("melspectrogram", "melspectrogram.onnx",
-     "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
-     1087958,
-     "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f", "v0.5.1"),
-    ("embedding", "embedding_model.onnx",
-     "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
-     1326578,
-     "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f", "v0.5.1"),
-    ("hey_jarvis", "hey_jarvis_v0.1.onnx",
-     "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/hey_jarvis_v0.1.onnx",
-     1271370,
-     "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb", "v0.5.1"),
+    ("موديل العربي", "vosk-model-small-ar-tn-0.1-linto.zip",
+     "https://alphacephei.com/vosk/models/vosk-model-small-ar-tn-0.1-linto.zip",
+     165703754,
+     "dec314da301a22ceee91a9c7121f469e17f6be9dbb6fce8c3d37739a20d16b38", "0.1"),
 )
-WAKE_MODEL_FILES = ("melspectrogram.onnx", "embedding_model.onnx", "hey_jarvis_v0.1.onnx")
-WAKE_TOTAL_BYTES = 45257560
+WAKE_MODEL_DIRS = ("vosk-model-small-ar-tn-0.1-linto",)
+WAKE_MODELS_DIR = WAKE_DIR / "models"
+WAKE_TOTAL_BYTES = (sum(item[3] for item in WAKE_WHEELS)
+                    + sum(item[3] for item in WAKE_MODELS))
 WAKE_CHUNK = 262144
 UPDATE_FILES = ("app.py", "index.html")
 UPDATE_TIMEOUT = 20
@@ -1656,6 +1640,41 @@ def say(text: str) -> None:
         pass
 
 
+# الكلمات اللي الموديل مسموح يسمعها: كلمة التنبيه واختلافاتها. الحصر ده هو
+# اللي بيخلّي استهلاك المعالج قليل والباقي كله بيتجاهل.
+WAKE_GRAMMAR = ("يا بي سي", "يا بيسي", "يا بي اس", "يا بي إس", "بي سي")
+WAKE_FORMS = ("يابيسي", "يابياس", "يابيس", "يابي", "بيسي", "بياس", "بي سي")
+
+
+def wake_norm(text: str) -> str:
+    """توحيد بسيط للعربي قبل المقارنة: همزات وياء وتاء مربوطة وتشكيل."""
+    text = (text or "").strip().lower()
+    # الموديل ممكن يسمع "بي سي" حروف لاتيني، فبنوحّدها للعربي
+    text = text.replace("pc", "بي سي")
+    for old, new in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي"),
+                     ("ـ", "")):
+        text = text.replace(old, new)
+    text = "".join(ch for ch in text if not ("\u064b" <= ch <= "\u0652"))
+    return " ".join(text.split())
+
+
+def wake_match(text: str) -> bool:
+    """هل الكلام بدأ بكلمة التنبيه؟ بنقبل قرب الموديل من الاسم."""
+    norm = wake_norm(text)
+    if not norm:
+        return False
+    words = norm.split()
+    head = "".join(words[:4])
+    for form in WAKE_FORMS:
+        if head.startswith(form.replace(" ", "")):
+            return True
+    if words and words[0] in ("يا", "ياه"):
+        rest = "".join(words[1:4])
+        if "بي" in rest and ("سي" in rest or "اس" in rest):
+            return True
+    return False
+
+
 def listen_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
@@ -1740,33 +1759,27 @@ def main() -> int:
         return 2
 
     folder = args.model_dir or os.path.dirname(os.path.abspath(__file__))
-    jarvis = os.path.join(folder, "hey_jarvis_v0.1.onnx")
-    melspec = os.path.join(folder, "melspectrogram.onnx")
-    embedding = os.path.join(folder, "embedding_model.onnx")
-    for path in (jarvis, melspec, embedding):
-        if not os.path.isfile(path):
-            say("ملف الموديل ناقص (%s)." % os.path.basename(path))
-            return 4
+    if not os.path.isdir(folder):
+        say("ملف موديل العربي ناقص (%s)." % os.path.basename(folder.rstrip("\\/")))
+        return 4
 
     try:
         import numpy as np
         import sounddevice as sd
-        # openwakeword بيحمّل في الأول موديل تدريب مش بنستخدمه، ومحتاج مكتبات
-        # كبيرة (scipy وscikit-learn) عشان يتحمّل. بنستبدله بحاجة فاضية عشان
-        # ماننزّلش 43 ميجا على الفاضي؛ اللي بنستخدمه فعلاً هو model.py.
-        stub = types.ModuleType("openwakeword.custom_verifier_model")
-        stub.train_custom_verifier = lambda *a, **k: None
-        sys.modules["openwakeword.custom_verifier_model"] = stub
-        from openwakeword.model import Model
+        # vosk بيستورد srt في أول الملف وهو مستخدم في أدوات الترجمة بس، إحنا
+        # مش بنستخدمها، فبنحط مكانها وحدة فاضية بدل ما ننزّل مكتبة زيادة.
+        sys.modules.setdefault("srt", types.ModuleType("srt"))
+        import vosk
+        vosk.SetLogLevel(-1)
     except Exception as exc:
         detail = str(exc).strip().replace("\n", " ")[:120] or type(exc).__name__
         say("المكتبات مش متثبتة (%s)." % detail)
         return 3
 
     try:
-        detector = Model(wakeword_models=[jarvis], inference_framework="onnx",
-                         melspec_model_path=melspec,
-                         embedding_model_path=embedding)
+        detector = vosk.KaldiRecognizer(
+            vosk.Model(folder), SAMPLE_RATE,
+            json.dumps(list(WAKE_GRAMMAR), ensure_ascii=False))
     except Exception as exc:
         detail = str(exc).strip().replace("\n", " ")[:120] or type(exc).__name__
         say("موديل نداء الاسم مش راضي يتحمل (%s)." % detail)
@@ -1820,17 +1833,20 @@ def main() -> int:
                         follow_on = False
                         say("@@follow@@ off")
                     say("خلص وقت المتابعة. قول «%s» لو عايز حاجة تانية." % args.phrase)
-                score = 0.0
                 predict_started = time.time()
                 try:
-                    scores = detector.predict(block)
-                    if isinstance(scores, dict) and scores:
-                        score = max(float(value) for value in scores.values())
+                    heard = ""
+                    if detector.AcceptWaveform(block.tobytes()):
+                        heard = json.loads(detector.Result()).get("text", "")
+                        detector.Reset()
+                    else:
+                        heard = json.loads(detector.PartialResult()).get("partial", "")
+                    hit = wake_match(heard)
                 except Exception:
-                    score = 0.0
+                    hit = False
                 detect_total += time.time() - predict_started
                 detect_count += 1
-                if score >= WAKE_THRESHOLD:
+                if hit:
                     speaking = True
                     frames = [block]
                     silent_for = 0.0
@@ -2367,6 +2383,30 @@ def _wake_fetch_all(python, items=None) -> str:
     return ""
 
 
+def _wake_extract_models() -> str:
+    """بتفك ملف موديل العربي مرة واحدة جنب البرنامج. بترجع رسالة خطأ أو ""."""
+    import zipfile
+
+    if all((WAKE_MODELS_DIR / folder).is_dir() for folder in WAKE_MODEL_DIRS):
+        return ""
+    for item in WAKE_MODELS:
+        label, filename = item[0], item[1]
+        path = WAKE_DIR / filename
+        if not path.is_file():
+            continue            # لسه مااتنزّلش: بيتنزّل في خطوة التثبيت
+        _wake_say("بفك ملف %s…" % label)
+        try:
+            WAKE_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(path) as archive:
+                archive.extractall(WAKE_MODELS_DIR)
+        except Exception as exc:                    # noqa: BLE001
+            log("wake: extract failed %s: %s" % (filename, exc))
+            return "مش قادر أفك ملف %s (%s)." % (label, type(exc).__name__)
+        log("wake: extracted %s into %s" % (filename, WAKE_MODELS_DIR))
+    _wake_say("موديل العربي جاهز.")
+    return ""
+
+
 def _wake_package_name(line: str) -> str:
     """بنطلع اسم الباكدج من سطر pip، سواء كان لينك تحميل أو اسم مطلوب."""
     tokens = [t for t in line.replace("(", " ").replace(")", " ").split() if t]
@@ -2629,15 +2669,12 @@ WAKE_PROBE = (
     "import json, sys, types\n"
     "result = {'ok': True}\n"
     "try:\n"
-    "    stub = types.ModuleType('openwakeword.custom_verifier_model')\n"
-    "    stub.train_custom_verifier = lambda *a, **k: None\n"
-    "    sys.modules['openwakeword.custom_verifier_model'] = stub\n"
     "    import sounddevice\n"
     "    if sys.platform.startswith('win'):\n"
     "        import _sounddevice_data\n"
     "    sounddevice.query_devices()\n"
-    "    import numpy, google.genai\n"
-    "    from openwakeword.model import Model\n"
+    "    import numpy, google.genai, vosk\n"
+    "    vosk.SetLogLevel(-1)\n"
     "except ModuleNotFoundError as exc:\n"
     "    result = {'missing': str(getattr(exc, 'name', '') or exc)}\n"
     "except Exception as exc:\n"
@@ -2653,9 +2690,9 @@ def _wake_installed(python) -> bool:
     """هل المكتبات وملفات الموديل موجودة؟ بنسأل بايثون 3.12 نفسه."""
     if _wake_ready.get("ok"):
         return True
-    for filename in WAKE_MODEL_FILES:
-        if not (WAKE_DIR / filename).exists():
-            _wake_probe["answer"] = {"missing": filename}
+    for folder in WAKE_MODEL_DIRS:
+        if not (WAKE_MODELS_DIR / folder).is_dir():
+            _wake_probe["answer"] = {"missing": folder}
             return False
     try:
         result = subprocess.run(
@@ -2701,8 +2738,8 @@ def _wake_launch(python):
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     command = python + [str(WAKE_DIR / WAKE_SCRIPT), "--port", str(_server_port["port"]),
-                        "--model", MODEL, "--wake-model", WAKE_MODEL,
-                        "--phrase", WAKE_PHRASE, "--model-dir", str(WAKE_DIR)]
+                        "--model", MODEL, "--phrase", WAKE_PHRASE,
+                        "--model-dir", str(WAKE_MODELS_DIR / WAKE_MODEL_DIRS[0])]
     try:
         process = subprocess.Popen(
             command, cwd=str(WAKE_DIR), env=env,
@@ -2756,6 +2793,11 @@ def _wake_supervisor(gen: int = 0) -> None:
             _wake_set("error", message)
             _wake_say(message)
             return
+        problem = _wake_extract_models()
+        if problem:
+            _wake_set("error", problem)
+            _wake_say(problem)
+            return
         if not _wake_installed(python):
             _wake_set("installing")
             _wake_say("ناقص ملفات الاستماع، بنزّلها لوحدنا…")
@@ -2766,6 +2808,11 @@ def _wake_supervisor(gen: int = 0) -> None:
                 return
             if not _wake_alive(gen):
                 break
+            problem = _wake_extract_models()
+            if problem:
+                _wake_set("error", problem)
+                _wake_say(problem)
+                return
             if not _wake_installed(python):
                 wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
                 _wake_say("لسه ناقص حاجة في المكتبات. هستنى %d دقيقة وأجرب تاني."
