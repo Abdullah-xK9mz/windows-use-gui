@@ -1198,11 +1198,19 @@ FAST_SITES = (
     ("واتساب", "واتساب ويب", "https://web.whatsapp.com/"),
     ("تويتر", "تويتر", "https://x.com/"),
     ("جيميل", "جيميل", "https://mail.google.com/"),
+    ("جوجل ماب", "جوجل ماب", "https://maps.google.com/"),
+    ("جوجل مابس", "جوجل ماب", "https://maps.google.com/"),
     ("خرايط", "جوجل ماب", "https://maps.google.com/"),
     ("ماب", "جوجل ماب", "https://maps.google.com/"),
     ("جيت هاب", "جيت هاب", "https://github.com/"),
     ("جيمناي", "جيمناي", "https://gemini.google.com/"),
     ("شات جي بي تي", "شات جي بي تي", "https://chat.openai.com/"),
+    ("كلود", "كلود", "https://claude.ai/"),
+    ("ايميل", "الجيميل", "https://mail.google.com/"),
+    ("درايف", "جوجل درايف", "https://drive.google.com/"),
+    ("نيتفليكس", "نتفليكس", "https://www.netflix.com/"),
+    ("لينكدان", "لينكدان", "https://www.linkedin.com/"),
+    ("امازون", "أمازون", "https://www.amazon.com/"),
 )
 FAST_APPS = (
     ("نوت باد", "المفكرة", "notepad", "notepad.exe"),
@@ -1216,6 +1224,21 @@ FAST_APPS = (
     ("تاسك مانجر", "التاسك مانجر", "taskmgr", "Taskmgr.exe"),
     ("الطرفيه", "الطرفية", "cmd", "cmd.exe"),
     ("موجه الاوامر", "الطرفية", "cmd", "cmd.exe"),
+    ("المتصفح", "المتصفح", "https://www.google.com/",
+     "chrome.exe|msedge.exe|firefox.exe"),
+    ("كروم", "المتصفح", "https://www.google.com/",
+     "chrome.exe|msedge.exe|firefox.exe"),
+    ("فايرفوكس", "المتصفح", "https://www.google.com/",
+     "chrome.exe|msedge.exe|firefox.exe"),
+    ("ادج", "المتصفح", "https://www.google.com/",
+     "chrome.exe|msedge.exe|firefox.exe"),
+    ("الكاميرا", "الكاميرا", "microsoft.windows.camera:", "WindowsCamera.exe"),
+    ("التنزيلات", "مجلد التنزيلات", "shell:Downloads", ""),
+    ("داونلودز", "مجلد التنزيلات", "shell:Downloads", ""),
+    ("المستندات", "مجلد المستندات", "shell:Personal", ""),
+    ("الصور", "مجلد الصور", "shell:My Pictures", ""),
+    ("الواي فاي", "إعدادات الواي فاي", "ms-settings:network-wifi", ""),
+    ("البلوتوث", "إعدادات البلوتوث", "ms-settings:bluetooth", ""),
 )
 # أسماء النوافذ اللي المتصفحات بتستخدمها، عشان نتأكد إن المتصفح فتح فعلًا.
 FAST_BROWSER_CLASSES = ("Chrome_WidgetWin_1", "MozillaWindowClass", "ApplicationFrameWindow")
@@ -1291,21 +1314,46 @@ def _fast_open_app(target: str, name: str) -> str:
 
 
 def _fast_close_app(process: str, name: str) -> str:
-    """بتقفل برنامج مفتوح."""
-    if os.name != "nt" or not process:
+    """بتقفل برنامج مفتوح (أو أي متصفح من المتصفحات المعروفة)."""
+    if os.name != "nt":
         return "قفل البرامج بيشتغل على ويندوز بس."
-    try:
-        result = subprocess.run(["taskkill", "/IM", process, "/F"],
-                                capture_output=True, timeout=15,
-                                creationflags=CREATE_NO_WINDOW)
-    except Exception as exc:
-        return "مقدرتش أقفل %s (%s)." % (name, type(exc).__name__)
-    if result.returncode == 0:
-        return "قفلت %s." % name
+    targets = [piece for piece in (process or "").split("|") if piece]
+    if not targets:
+        return "%s مش برنامج أقدر أقفله من هنا." % name
+    for target in targets:
+        try:
+            result = subprocess.run(["taskkill", "/IM", target, "/F"],
+                                    capture_output=True, timeout=15,
+                                    creationflags=CREATE_NO_WINDOW)
+        except Exception as exc:
+            return "مقدرتش أقفل %s (%s)." % (name, type(exc).__name__)
+        if result.returncode == 0:
+            return "قفلت %s." % name
     return "%s مش شغال أصلاً." % name
 
 
 FAST_VOLUME_KEYS = {"up": 0xAF, "down": 0xAE, "mute": 0xAD}
+
+
+DESKTOP_WORDS = ("سطح المكتب", "سطح مكتب", "الديسكتوب", "ديسكتوب", "دسكتوب",
+                 "الويندوز", "win+d", "desktop", "الشاشة الرئيسية", "الشاشه الرئيسيه")
+
+
+def _fast_desktop() -> str:
+    """بيقلّل كل النوافذ ويوريه سطح المكتب (زي Win+D)، وبيرجّعهم تاني."""
+    if os.name != "nt":
+        return "سطح المكتب بيشتغل على ويندوز بس."
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        for code in (0x5B, 0x44):          # Win + D
+            user32.keybd_event(code, 0, 0, 0)
+        for code in (0x5B, 0x44):
+            user32.keybd_event(code, 0, 2, 0)
+    except Exception as exc:               # noqa: BLE001
+        return "مقدرتش أوريك سطح المكتب (%s)." % type(exc).__name__
+    return "دي سطح المكتب."
 
 
 def _fast_volume(which: str, steps: int = 1) -> str:
@@ -1326,11 +1374,17 @@ def _fast_volume(which: str, steps: int = 1) -> str:
 
 
 def _fast_find(table, text: str):
-    """بترجع أول سطر في الجدول اسمه موجود في الكلام."""
+    """بترجع السطر اللي اسمه موجود في الكلام، والأطول هو اللي بيكسب.
+
+    كده "افتح جوجل ماب" بتفتح الخرايط مش جوجل، و"جوجل درايف" بتفتح الدرايف.
+    """
+    best = None
+    best_len = 0
     for row in table:
-        if _fast_norm(row[0]) and _fast_norm(row[0]) in text:
-            return row
-    return None
+        name = _fast_norm(row[0])
+        if name and name in text and len(name) > best_len:
+            best, best_len = row, len(name)
+    return best
 
 
 def _fast_command(text: str):
@@ -1349,24 +1403,36 @@ def _fast_command(text: str):
             return _fast_close_app(row[3], row[1])
 
     # 2) فتح موقع أو برنامج (قبل الصوت، عشان "افتح يوتيوب وشغل حاجة صوت"
-    #    تفتح يوتيوب مش تعلّي الصوت)
-    if "افتح" in norm or "فتح" in norm or "شغل" in norm:
+    #    تفتح يوتيوب مش تعلّي الصوت). لو الكلام كله اسم الموقع بس، بيتفتح كمان.
+    for row in FAST_SITES:
+        if _fast_norm(row[0]) == norm:
+            return _fast_open_site(row[2], row[1])
+    for row in FAST_APPS:
+        if _fast_norm(row[0]) == norm:
+            return _fast_open_app(row[2], row[1])
+    if any(word in norm for word in ("افتح", "فتح", "شغل", "وريني", "روح", "ادخل")):
         row = _fast_find(FAST_SITES, norm)
         if row:
             return _fast_open_site(row[2], row[1])
         row = _fast_find(FAST_APPS, norm)
         if row:
             return _fast_open_app(row[2], row[1])
-        link = re.search(r"((?:https?://)?[a-z0-9-]+\.[a-z]{2,}(?:/[^\s]*)?)", norm)
+        link = re.search(r"((?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s]*)?)", norm)
         if link and "." in link.group(1):
             url = link.group(1)
             if not url.startswith("http"):
                 url = "https://" + url
             return _fast_open_site(url, link.group(1))
 
-    # 3) الصوت: ارفع/وطّي/اكتم
+    # 3) سطح المكتب (قبل أي حاجة تانية، عشان "خرج لسطح المكتب" مش تتحسب فتح)
+    if any(word in norm for word in DESKTOP_WORDS):
+        if any(word in norm for word in ("سطح", "ديسكتوب", "دسكتوب", "desktop", "الشاش")):
+            return _fast_desktop()
+
+    # 4) الصوت: ارفع/وطّي/اكتم
     if "صوت" in norm or any(word in norm for word in ("اكتم", "mute")):
-        if any(word in norm for word in ("اكتم", "كتم", "mute")):
+        if any(word in norm for word in ("اكتم", "كتم", "mute", "اقفل الصوت",
+                                         "سكر الصوت", "وقف الصوت")):
             return _fast_volume("mute")
         if any(word in norm for word in ("ارفع", "علي", "زود", "كبر")):
             return _fast_volume("up", 10)
@@ -1605,6 +1671,27 @@ def _plan_command(task: str):
     return "", False, last_error or "مفيش موديل رد."
 
 
+BROKEN_COMMAND_MSG = ("الأمر اللي طلع مش مفهوم، فمش هنفذه. جرّب تقول الطلب "
+                      "بجملة تانية.")
+
+
+def _plan_is_broken(command: str) -> bool:
+    """أمر شكله مسار ناقص أو فيه // من غير لينك: مش بيتنفذ."""
+    text = (command or "").strip()
+    if not text:
+        return True
+    low = text.lower()
+    if "//" in low and "http://" not in low and "https://" not in low:
+        return True
+    # مسار لوحده من غير أمر
+    if text.startswith(("\\", "/", "..")):
+        return True
+    words = text.split()
+    if len(words) == 1 and ("\\" in text or "/" in text):
+        return True
+    return False
+
+
 def _plan_is_blocked(command: str) -> bool:
     lowered = " " + (command or "").lower().replace("  ", " ") + " "
     return any(piece in lowered for piece in PLAN_BLOCKED)
@@ -1736,33 +1823,161 @@ def _pill_save_pos(x: int, y: int) -> None:
         pass
 
 
+def _pill_mode(state: dict) -> str:
+    """نمط الحركة: ساكن / بيتنفس (بيسمع) / بيلف (بيشتغل)."""
+    label = _pill_label(state)
+    if label == "بسمعك":
+        return "breathe"
+    if label in ("بشتغل", "بيجهّز", "بيشتغل على قائمة", "مستني موافقة", "هيبدأ"):
+        return "spin"
+    return "idle"
+
+
+def _pill_frame(mode: str, tick: int):
+    """(حجم الشعار، مكان النقطة اللي بتلف أو None) لكل لقطة حركة.
+
+    أرقام صغيرة عشان الشريط يفضل رخيص: 8 لقطات للتنفس و12 للفة، بمعدل
+    8 لقطات في الثانية.
+    """
+    if mode == "breathe":
+        phase = tick % 16
+        grow = min(phase, 16 - phase)
+        return 1.0 + grow * 0.025, None
+    if mode == "spin":
+        return 1.0, (tick % 12)
+    return 1.0, None
+
+
+def _pill_logo(canvas, cx: int, cy: int, scale: float) -> None:
+    """شعار الشريط: دايرة متدرجة وفيها مايك، كله مرسوم بالكود.
+
+    مايك أوضح من أي حرف، ومابيعتمدش على فونت الجهاز، فشكله ثابت.
+    """
+    for step, radius in enumerate((30, 26, 21)):
+        shade = ("#dbeafe", "#93c5fd", "#1a73e8")[step]
+        r = int(radius * scale)
+        canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill=shade, outline="")
+    white = "#ffffff"
+    # جسم المايك
+    canvas.create_oval(cx - 5, cy - 13, cx + 5, cy - 3, fill=white, outline="")
+    canvas.create_rectangle(cx - 5, cy - 8, cx + 5, cy + 2, fill=white, outline="")
+    canvas.create_oval(cx - 5, cy - 2, cx + 5, cy + 8, fill=white, outline="")
+    # الحاضنة والساق والقاعدة
+    canvas.create_arc(cx - 10, cy - 9, cx + 10, cy + 9, start=200, extent=140,
+                      style="arc", outline=white, width=3)
+    canvas.create_line(cx, cy + 9, cx, cy + 13, fill=white, width=3)
+    canvas.create_line(cx - 6, cy + 14, cx + 6, cy + 14, fill=white, width=3)
+
+
 def _pill_run() -> None:
-    """بتفتح الشريط وتفضل تحدّثه. أي فشل هنا بيتسجل ومابيأثرش على البرنامج."""
+    """شريط عايم: شعار دايرة فوق، وتحته الحالة وزرار وقف.
+
+    كل الرسم بالكود (مفيش صور)، والحركة بلقطات قليلة عشان ماياكلش معالج.
+    أي فشل هنا بيتسجل ومابيأثرش على البرنامج.
+    """
     if not PILL or os.name != "nt":
         return
     try:
+        import math
         import tkinter as tk
+        import tkinter.font as tkfont
     except Exception as exc:                       # noqa: BLE001
         log("pill: tkinter missing (%s)" % exc)
         return
     try:
+        width, height = 236, 144
+        accent, ink, paper = "#1a73e8", "#0b2b4a", "#ffffff"
+
         root = tk.Tk()
         root.overrideredirect(True)
         root.attributes("-topmost", True)
-        root.configure(bg="#12333a")
-        pos = _pill_read_pos() or (40, 40)
-        root.geometry("+%d+%d" % pos)
+        root.attributes("-transparentcolor", "magenta")
+        root.configure(bg="magenta")
 
-        label = tk.Label(root, text="جاهز", bg="#12333a", fg="#eaf4f4",
-                         font=("Segoe UI", 10, "bold"), padx=10, pady=6)
-        label.pack(side="left")
-        stop = tk.Button(root, text="قف", command=lambda: cancel_task(),
-                         bg="#fdecea", fg="#7a2018", relief="flat",
-                         font=("Segoe UI", 10, "bold"), padx=8, pady=2,
-                         activebackground="#fbd9d4")
-        stop.pack(side="right", padx=(0, 6), pady=4)
+        pos = _pill_read_pos()
+        if pos:
+            root.geometry("+%d+%d" % pos)
+        else:
+            screen_w = root.winfo_screenwidth()
+            root.geometry("+%d+%d" % (max(0, (screen_w - width) // 2), 24))
 
-        # مابياخدش فوكس ومابيظهرش في شريط المهام
+        canvas = tk.Canvas(root, width=width, height=height, bg="magenta",
+                           highlightthickness=0)
+        canvas.pack()
+        label_font = tkfont.Font(family="Segoe UI", size=10, weight="bold")
+
+        state = {"mode": "idle", "tick": 0, "label": "جاهز"}
+
+        def draw():
+            # لو الحالة مابتتغيرش (ساكن) مابنرسمش تاني: الشريط ماياكلش معالج
+            key = (state["mode"], state["label"],
+                   state["tick"] if state["mode"] != "idle" else 0)
+            if key == state.get("drawn"):
+                return
+            state["drawn"] = key
+            canvas.delete("all")
+            scale, orbit = _pill_frame(state["mode"], state["tick"])
+            cx, cy = width // 2, 48
+            _pill_logo(canvas, cx, cy, scale)
+            # نقطة بتلف حوالين الشعار وقت الشغل
+            if orbit is not None:
+                angle = orbit * (2 * math.pi / 12)
+                ox = cx + int(38 * math.cos(angle))
+                oy = cy + int(38 * math.sin(angle))
+                canvas.create_oval(ox - 4, oy - 4, ox + 4, oy + 4,
+                                   fill=accent, outline="")
+            # كبسولة واحدة: زرار وقف صغير جواها على الشمال + الحالة
+            pill_h, pill_y = 36, 94
+            pill_w = max(168, min(210, label_font.measure(state["label"]) + 76))
+            x0, x1 = (width - pill_w) // 2, (width + pill_w) // 2
+            canvas.create_oval(x0, pill_y, x0 + pill_h, pill_y + pill_h,
+                               fill=paper, outline="#d7e3ea")
+            canvas.create_oval(x1 - pill_h, pill_y, x1, pill_y + pill_h,
+                               fill=paper, outline="#d7e3ea")
+            canvas.create_rectangle(x0 + pill_h // 2, pill_y, x1 - pill_h // 2,
+                                    pill_y + pill_h, fill=paper, outline="")
+            canvas.create_oval(x0 + 8, pill_y + 7, x0 + 30, pill_y + 29,
+                               fill="#fdecea", outline="#f0c9c4")
+            canvas.create_rectangle(x0 + 15, pill_y + 15, x0 + 23, pill_y + 21,
+                                    fill="#b3261e", outline="")
+            canvas.create_text((x0 + x1) // 2 + 12, pill_y + pill_h // 2,
+                               text=state["label"], fill=ink, font=label_font)
+
+        def tick():
+            if _pill["closed"]:
+                try:
+                    root.destroy()
+                except Exception:
+                    pass
+                return
+            try:
+                snap = snapshot()
+                state["mode"] = _pill_mode(snap)
+                state["label"] = _pill_label(snap)
+                state["tick"] += 1
+                draw()
+            except Exception as exc:               # noqa: BLE001
+                log("pill: tick failed (%s)" % exc)
+            root.after(125, tick)
+
+        def on_stop(event):
+            if snapshot().get("status") == "running":
+                cancel_task()
+
+        drag = {"x": 0, "y": 0}
+        def start_drag(event):
+            drag["x"], drag["y"] = event.x, event.y
+        def do_drag(event):
+            x = root.winfo_x() + event.x - drag["x"]
+            y = root.winfo_y() + event.y - drag["y"]
+            root.geometry("+%d+%d" % (x, y))
+            _pill_save_pos(x, y)
+
+        # السحب على النافذة نفسها، عشان يشتغل فوق الرسم كله
+        root.bind("<Button-1>", start_drag)
+        root.bind("<B1-Motion>", do_drag)
+        root.bind("<Double-Button-1>", on_stop)
+
         try:
             import ctypes
 
@@ -1776,40 +1991,10 @@ def _pill_run() -> None:
         except Exception as exc:                   # noqa: BLE001
             log("pill: noactivate failed (%s)" % exc)
 
-        drag = {"x": 0, "y": 0}
-        def start_drag(event):
-            drag["x"], drag["y"] = event.x, event.y
-        def do_drag(event):
-            x = root.winfo_x() + event.x - drag["x"]
-            y = root.winfo_y() + event.y - drag["y"]
-            root.geometry("+%d+%d" % (x, y))
-            _pill_save_pos(x, y)
-        label.bind("<Button-1>", start_drag)
-        label.bind("<B1-Motion>", do_drag)
-        stop.bind("<Button-1>", lambda event: None)
-
         _pill["root"] = root
         _pill["ready"] = True
-        log("pill: shown at %d,%d" % pos)
-
-        def tick():
-            if _pill["closed"]:
-                try:
-                    root.destroy()
-                except Exception:
-                    pass
-                return
-            try:
-                text = _pill_label(snapshot())
-                if label.cget("text") != text:
-                    label.configure(text=text)
-                busy = (snapshot().get("status") == "running")
-                stop.configure(state=("normal" if busy else "disabled"))
-            except Exception as exc:               # noqa: BLE001
-                log("pill: tick failed (%s)" % exc)
-            root.after(700, tick)
-
-        root.after(700, tick)
+        log("pill: shown")
+        root.after(125, tick)
         root.mainloop()
     except Exception as exc:                       # noqa: BLE001
         log("pill: failed (%s)" % exc)
@@ -2008,6 +2193,8 @@ def _run_planned(task: str):
         return None, True, ""
     if error or not command:
         return None, False, error or "مش قادر أحدد الأمر."
+    if _plan_is_broken(command):
+        return BROKEN_COMMAND_MSG, False, ""
     if _plan_is_blocked(command):
         return "الأمر اللي طلع خطر على الجهاز، فمش هنفذه: %s" % _shorten(command, 160), False, ""
     _pointer_at_focus(_pointer_label(command))
