@@ -481,7 +481,7 @@ _state = {
     "mode": RUN_MODE,
     "model": RUN_MODEL,
     "wake": {"status": "none", "message": "", "lines": [], "progress": None,
-             "phrase": WAKE_PHRASE},
+             "phrase": WAKE_PHRASE, "follow": False, "timing": None, "python": ""},
     "update": {"message": ""},
     "wake_python": "",
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
@@ -1046,8 +1046,10 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
     if note and answer:
         answer = note + "\n\n" + answer
 
-    log("task finished: status=%s error=%s" % ("error" if error else "done", (error or "")[:200]))
     finished_at = time.time()
+    log("task finished: status=%s error=%s in %d ms"
+        % ("error" if error else "done", (error or "")[:200],
+           max(0.0, finished_at - (_state.get("started_at") or finished_at)) * 1000.0))
     with _lock:
         global _run_seq
         _run_seq += 1
@@ -1058,6 +1060,7 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
         _state["detail"] = detail
         _state["finished_at"] = finished_at
         _state["run_id"] = _run_seq
+        _state["task_ms"] = int(max(0.0, finished_at - started_at) * 1000.0)
         runs = _state.setdefault("runs", [])
         runs.append({
             "id": _run_seq,
@@ -1073,6 +1076,14 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
 # --------------------------------------------------------------- الاستماع
 _wake_cancel = threading.Event()
 _wake_process = {}
+# كل تشغيل للاستماع بياخد رقم جديد. المشرف القديم بيموت لما الرقم يتغير،
+# عشان إيقاف ثم تشغيل مايسيبش اتنين مشرفين شغالين في نفس الوقت.
+_wake_gen = {"value": 0, "paused": False}
+
+
+def _wake_alive(gen: int) -> bool:
+    """المشرف ده لسه هو المسؤول؟ (ولا اتوقف أو اتبدل بتشغيل جديد)"""
+    return not _wake_cancel.is_set() and _wake_gen["value"] == gen
 _wake_ready = {"ok": False}
 _server_port = {"port": PORT}
 
@@ -1164,6 +1175,7 @@ import io
 import json
 import os
 import sys
+import time
 import types
 import urllib.error
 import urllib.request
@@ -1184,6 +1196,8 @@ _fix_stdio()
 
 SAMPLE_RATE = 16000
 FRAME_SECONDS = 0.08
+FOLLOWUP_SECONDS = 10.0
+BUSY_WAIT_SECONDS = 40.0     # لو البرنامج لسه بينفّذ، نستنى الطلب يخلص      # نافذة المتابعة: تقدر تكمل كلامك من غير الاسم
 FRAME = int(SAMPLE_RATE * FRAME_SECONDS)
 WAKE_THRESHOLD = 0.5
 SILENCE_SECONDS = 1.2
@@ -1229,17 +1243,30 @@ def post_task(port: int, text: str) -> None:
         data=payload,
         headers={"Content-Type": "application/json"},
     )
-    try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            response.read()
-        say("بعتت المهمة للبرنامج.")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 409:
-            say("فيه مهمة شغالة، فسبت دي.")
-        else:
-            say("البرنامج رفض المهمة (%s)." % exc.code)
-    except Exception:
-        say("مش قادر أوصل للبرنامج.")
+    # لو لسه بينفّذ الطلب اللي قبله، بنستنى لحد ما يخلص ونبعت بدل ما نضيّع كلامه.
+    deadline = time.time() + BUSY_WAIT_SECONDS
+    told_busy = False
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                response.read()
+            say("بعتت المهمة للبرنامج.")
+            return
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409 and time.time() < deadline:
+                if not told_busy:
+                    say("لسه بينفّذ اللي قبله، هستنى يخلص وأبعت.")
+                    told_busy = True
+                time.sleep(0.5)
+                continue
+            if exc.code == 409:
+                say("فيه مهمة شغالة، فسبت دي.")
+            else:
+                say("البرنامج رفض المهمة (%s)." % exc.code)
+            return
+        except Exception:
+            say("مش قادر أوصل للبرنامج.")
+            return
 
 
 def wav_bytes(frames) -> bytes:
@@ -1322,55 +1349,106 @@ def main() -> int:
     speaking = False
     silent_for = 0.0
     recorded_for = 0.0
+    detect_total = 0.0
+    detect_count = 0
+    follow_until = 0.0
+    follow_on = False
+    loud_run = 0
+    started_at = 0.0
     try:
         while True:
             block, overflowed = stream.read(FRAME)
             block = np.asarray(block, dtype=np.int16).reshape(-1)
-            score = 0.0
-            try:
-                scores = detector.predict(block)
-                if isinstance(scores, dict) and scores:
-                    score = max(float(value) for value in scores.values())
-            except Exception:
-                score = 0.0
+            loudness = float(np.sqrt(np.mean(block.astype(np.float64) ** 2)))
+            now = time.time()
 
             if not speaking:
+                if follow_until and now < follow_until:
+                    # نافذة المتابعة: أي كلام دلوقتي يعتبر طلب جديد من غير الاسم
+                    if loudness >= 350:
+                        loud_run += 1
+                    else:
+                        loud_run = 0
+                    if loud_run >= 3:
+                        speaking = True
+                        frames = []
+                        silent_for = 0.0
+                        recorded_for = 0.0
+                        loud_run = 0
+                        started_at = now - 3 * FRAME_SECONDS
+                    continue
+                if follow_until:
+                    follow_until = 0.0
+                    if follow_on:
+                        follow_on = False
+                        say("@@follow@@ off")
+                    say("خلص وقت المتابعة. قول «%s» لو عايز حاجة تانية." % args.phrase)
+                score = 0.0
+                predict_started = time.time()
+                try:
+                    scores = detector.predict(block)
+                    if isinstance(scores, dict) and scores:
+                        score = max(float(value) for value in scores.values())
+                except Exception:
+                    score = 0.0
+                detect_total += time.time() - predict_started
+                detect_count += 1
                 if score >= WAKE_THRESHOLD:
                     speaking = True
                     frames = [block]
                     silent_for = 0.0
                     recorded_for = FRAME_SECONDS
-                    say("سمعت الاسم، بسجل…")
+                    started_at = now
                 continue
 
             frames.append(block)
             recorded_for += FRAME_SECONDS
-            loudness = float(np.sqrt(np.mean(block.astype(np.float64) ** 2)))
             if loudness < 350:
                 silent_for += FRAME_SECONDS
             else:
                 silent_for = 0.0
-
             done = (silent_for >= SILENCE_SECONDS and recorded_for >= MIN_SECONDS)
-            if done or recorded_for >= MAX_SECONDS:
-                speaking = False
-                if recorded_for < MIN_SECONDS:
-                    say("مفيش كلام، بسمع تاني.")
-                    continue
-                say("خلصت التسجيل، بحوّله نص…")
-                data = wav_bytes(frames)
-                frames = []
-                try:
-                    text = transcribe(api_key, args.model, data)
-                except Exception as exc:
-                    say("مقدرتش أحوّل التسجيل نص (%s)." % type(exc).__name__)
-                    continue
-                if not text:
-                    say("مسمعتش كلام واضح، بسمع تاني.")
-                    continue
-                say("فهمت: " + (text if len(text) <= 120 else text[:120] + "…"))
-                post_task(args.port, text)
-                say("بسمع تاني…")
+            if not (done or recorded_for >= MAX_SECONDS):
+                continue
+
+            speaking = False
+            record_done = time.time()
+            if recorded_for < MIN_SECONDS:
+                say("مفيش كلام، بسمع تاني.")
+                continue
+            data = wav_bytes(frames)
+            frames = []
+            say("بحوّله نص…")
+            stt_started = time.time()
+            try:
+                text = transcribe(api_key, args.model, data)
+            except Exception as exc:
+                say("مقدرتش أحوّل التسجيل نص (%s)." % type(exc).__name__)
+                continue
+            stt_done = time.time()
+            if not text:
+                say("مسمعتش كلام واضح، بسمع تاني.")
+                continue
+            say("فهمت: " + (text if len(text) <= 120 else text[:120] + "…"))
+            post_task(args.port, text)
+            posted = time.time()
+            # الأرقام بالملي ثانية: تسجيل، تحويل لنص، إرسال، ومتوسط كلفة
+            # فحص نداء الاسم لكل إطار (عشان نعرف لو الفحص نفسه هو البطء).
+            wake_ms = (detect_total / detect_count * 1000.0) if detect_count else 0.0
+            detect_total = 0.0
+            detect_count = 0
+            say("@@timing@@ rec=%d stt=%d post=%d wake=%d audio=%d"
+                % (max(0.0, record_done - started_at) * 1000.0,
+                   (stt_done - stt_started) * 1000.0,
+                   (posted - stt_done) * 1000.0,
+                   wake_ms, len(data)))
+            follow_until = time.time() + FOLLOWUP_SECONDS
+            if not follow_on:
+                follow_on = True
+                say("@@follow@@ on")
+                say("بسمعك… قول طلبك على طول من غير الاسم (%d ثانية)." % int(FOLLOWUP_SECONDS))
+            else:
+                say("بسمعك… (%d ثانية)." % int(FOLLOWUP_SECONDS))
     except KeyboardInterrupt:
         pass
     finally:
@@ -1978,21 +2056,59 @@ def _wake_install_locked(python) -> str:
         _wake_cancel.wait(wait)
 
 
+def _wake_timing(payload: str) -> None:
+    """أرقام آخر طلب: التسجيل، تحويل الصوت لنص، والإرسال. بالثواني."""
+    values = {}
+    for part in (payload or "").split():
+        if "=" not in part:
+            continue
+        key, _, value = part.partition("=")
+        try:
+            values[key.strip()] = float(value)
+        except ValueError:
+            continue
+    if not values:
+        return
+    total = sum(values.get(key, 0.0) for key in ("rec", "stt", "post"))
+    values["total"] = total
+    values["at"] = time.time()
+    with _lock:
+        _state.setdefault("wake", {})["timing"] = values
+    log("wake: request rec=%d ms, stt=%d ms, post=%d ms, wake-frame=%d ms, "
+        "audio=%d bytes, listener total=%d ms"
+        % (values.get("rec", 0.0), values.get("stt", 0.0), values.get("post", 0.0),
+           values.get("wake", 0.0), int(values.get("audio", 0)), total))
+
+
 def _wake_pump(process) -> None:
-    """بتقرا مخرجات عملية الاستماع سطر سطر لحد ما تقف."""
+    """بتقرا مخرجات المستمع سطر سطر لحد ما العملية تقف.
+
+    سطور "@@follow@@" و"@@timing@@" مش بتتعرض للمستخدم: دول بينقلوا حالة
+    نافذة المتابعة وأرقام آخر طلب.
+    """
     try:
         for line in process.stdout:
             line = (line or "").strip()
-            if line:
-                _wake_say(line)
+            if not line:
+                continue
+            if line.startswith("@@follow@@"):
+                with _lock:
+                    _state.setdefault("wake", {})["follow"] = line.endswith("on")
+                continue
+            if line.startswith("@@timing@@"):
+                _wake_timing(line[len("@@timing@@"):])
+                continue
+            _wake_say(line)
     except Exception:
         pass
     try:
-        code = process.wait(timeout=5)
+        process.wait(timeout=5)
     except Exception:
-        code = None
+        pass
     with _lock:
+        _wake_process.pop("proc", None)
         listening = (_state.get("wake") or {}).get("status") == "listening"
+        _state.setdefault("wake", {})["follow"] = False
     if listening:
         _wake_set("stopped", "الاستماع وقف.")
         _wake_say("الاستماع وقف.")
@@ -2091,24 +2207,19 @@ def _wake_launch(python):
     return process
 
 
-def _wake_pump(process) -> None:
-    """بتقرا مخرجات المستمع سطر سطر لحد ما العملية تقف."""
-    try:
-        for line in process.stdout:
-            line = (line or "").strip()
-            if line:
-                _wake_say(line)
-    except Exception:
-        pass
-    try:
-        process.wait(timeout=5)
-    except Exception:
-        pass
-    with _lock:
-        _wake_process.pop("proc", None)
+def _wake_wait(gen: int, seconds: float) -> bool:
+    """بتستنى، وبترجع True لو الاستماع اتوقف أو اتشغّل من جديد."""
+    waited = 0.0
+    step = 0.5
+    while waited < seconds:
+        if not _wake_alive(gen):
+            return True
+        _wake_cancel.wait(step)
+        waited += step
+    return not _wake_alive(gen)
 
 
-def _wake_supervisor() -> None:
+def _wake_supervisor(gen: int = 0) -> None:
     """بتشغّل الاستماع لوحدها من غير أي زرار.
 
     لو المكتبات ناقصة بتنزّلها وتثبتها، وبعدها تشغّل المستمع. ولو المستمع وقف
@@ -2117,7 +2228,7 @@ def _wake_supervisor() -> None:
     3.12، أو مفيش نسخة onnxruntime تنفع على الجهاز.
     """
     attempt = 0
-    while not _wake_cancel.is_set():
+    while _wake_alive(gen):
         attempt += 1
         _wake_set("preparing")
         problem = _wake_write_listener()
@@ -2142,17 +2253,17 @@ def _wake_supervisor() -> None:
                 _wake_set("error", problem)
                 _wake_say(problem)
                 return
-            if _wake_cancel.is_set():
+            if not _wake_alive(gen):
                 break
             if not _wake_installed(python):
                 wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
                 _wake_say("لسه ناقص حاجة في المكتبات. هستنى %d دقيقة وأجرب تاني."
                           % max(1, wait // 60))
-                if _wake_cancel.wait(wait):
+                if _wake_wait(gen, wait):
                     break
                 continue
             _wake_ready["ok"] = True
-        if _wake_cancel.is_set():
+        if not _wake_alive(gen):
             break
         # فحص أخير بنفس البايثون اللي هنشغّل بيه، قبل ما نقول إننا جاهزين
         _wake_ready["ok"] = False
@@ -2160,7 +2271,7 @@ def _wake_supervisor() -> None:
             wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
             _wake_say("المكتبات مش مظبوطة على البايثون اللي هنشغّل بيه (%s). هستنى وأجرب تاني."
                       % python[0])
-            if _wake_cancel.wait(wait):
+            if _wake_wait(gen, wait):
                 break
             continue
         _wake_ready["ok"] = True
@@ -2169,54 +2280,59 @@ def _wake_supervisor() -> None:
         if process is None:
             wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
             _wake_say("هستنى %d دقيقة وأجرب أشغّله تاني." % max(1, wait // 60))
-            if _wake_cancel.wait(wait):
+            if _wake_wait(gen, wait):
                 break
             continue
         _wake_set("listening")
         _wake_say("الاستماع شغال.")
         _wake_pump(process)
-        if _wake_cancel.is_set():
+        if not _wake_alive(gen):
             break
         wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
         _wake_set("preparing")
         _wake_say("الاستماع وقف. هستنى %d دقيقة وأشغّله تاني لوحده." % max(1, wait // 60))
-        if _wake_cancel.wait(wait):
+        if _wake_wait(gen, wait):
             break
     _wake_clear_progress()
-    if _wake_cancel.is_set():
+    if not _wake_alive(gen) and not _wake_gen["paused"]:
         _wake_set("stopped", "")
 
 
-def _wake_supervisor_safe() -> None:
+def _wake_supervisor_safe(gen: int = 0) -> None:
     """غلاف حوالين المشرف: لو حصل أي خطأ مش متوقع جواه، بنسجله ونستنى
     ونرجّع نشغّله تاني، بدل ما الاستماع يموت للسنة كلها."""
-    while not _wake_cancel.is_set():
+    while _wake_alive(gen):
         try:
-            _wake_supervisor()
+            _wake_supervisor(gen)
             return
         except Exception as exc:                    # noqa: BLE001
             log("wake: supervisor crashed %s: %s" % (type(exc).__name__, exc))
             _wake_say("حصلت مشكلة في الاستماع (%s). هستنى دقيقة وأجرب تاني."
                       % type(exc).__name__)
-            if _wake_cancel.wait(60):
+            if _wake_wait(gen, 60):
                 return
 
 
 def _wake_start() -> bool:
-    """بتبدأ المشرف اللي بيشغّل الاستماع لوحده (بتتنادى عند فتح البرنامج)."""
+    """بتشغّل الاستماع (عند فتح البرنامج، أو لما تدوس شغّل بعد قف)."""
     with _lock:
         wake = _state.setdefault("wake", {})
         if wake.get("status") in ("installing", "listening", "preparing"):
             return False
+        _wake_gen["value"] += 1
+        gen = _wake_gen["value"]
+        _wake_gen["paused"] = False
         wake["status"] = "preparing"
         wake["message"] = ""
         wake["lines"] = []
         wake["progress"] = None
         wake["phrase"] = WAKE_PHRASE
+        wake["follow"] = False
         wake["started_at"] = time.time()
+        wake["paused"] = False
     _wake_cancel.clear()
     _awake_on()          # الجهاز مش بينام طول ما إحنا بنسمع
-    threading.Thread(target=_wake_supervisor_safe, daemon=True).start()
+    threading.Thread(target=_wake_supervisor_safe, args=(gen,), daemon=True).start()
     return True
 
 
@@ -2235,11 +2351,19 @@ def _wake_autostart() -> None:
 
 
 def _wake_stop() -> None:
-    """بتوقف الاستماع لحد ما البرنامج يتفتح تاني."""
+    """بتوقف الاستماع مؤقتاً. زرار "شغّل" بيرجّعه على طول من غير ما تقفل البرنامج."""
+    with _lock:
+        _wake_gen["paused"] = True
+        _wake_gen["value"] += 1        # المشرف القديم بيموت
+        wake = _state.setdefault("wake", {})
+        wake["follow"] = False
+        wake["paused"] = True
     _wake_cancel.set()
-    _awake_off()         # نسيب الجهاز يرجع لطبيعته
+    _awake_off()         # نسيب الجهاز يرجع لطبيعته وقت الإيقاف
     with _lock:
         process = _wake_process.pop("proc", None)
+    _wake_clear_progress()
+    _wake_set("paused", "متوقف مؤقتاً. دوس شغّل يرجع يسمع.")
     if process is not None:
         try:
             process.terminate()
@@ -2249,9 +2373,7 @@ def _wake_stop() -> None:
             process.wait(timeout=5)
         except Exception:
             pass
-    _wake_clear_progress()
-    _wake_set("stopped", "")
-    _wake_say("الاستماع وقف.")
+    _wake_say("الاستماع وقف مؤقتاً. دوس شغّل يرجع.")
 
 
 def _fetch_remote(name: str) -> bytes:

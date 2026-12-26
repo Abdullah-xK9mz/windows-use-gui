@@ -231,6 +231,7 @@
   }
   .wakebtn:hover:not(:disabled){background:#f2f8f8}
   .wakebtn:disabled{background:#eef2f4;border-color:#e3e9ee;color:#a9b6bf;cursor:default}
+  .wakestop.stopped{background:#e8f4f2;border-color:#b9dcd7;color:var(--accent-dark);font-weight:700}
   .wakestop{
     background:#fdecea;border:1px solid var(--err-line);color:#7a2018;
     border-radius:12px;padding:8px 16px;font-family:inherit;font-size:14px;
@@ -253,6 +254,8 @@
     margin-top:6px;font-size:11.5px;color:var(--muted);direction:ltr;
     text-align:left;word-break:break-all;unicode-bidi:plaintext;
   }
+  .waketiming{margin-top:4px;font-size:11.5px;color:var(--muted);unicode-bidi:plaintext}
+  .wakestate.follow{background:#e8f4f2;border-color:#b9dcd7;color:var(--accent-dark);font-weight:700}
   .updatenote{
     margin:10px 2px 0;padding:8px 12px;border-radius:12px;font-size:13.5px;
     background:#eef7f6;border:1px solid #cfe6e3;color:var(--accent-dark);
@@ -418,6 +421,7 @@
     </div>
     <div class="wakephrase">كلمة التنبيه: <b id="wakePhrase">Hey Jarvis</b></div>
     <div id="wakePython" class="wakepython hidden"></div>
+    <div id="wakeTiming" class="waketiming hidden"></div>
     <div id="wakeProg" class="wakeprog hidden"></div>
     <div id="wakeLines" class="wakelines hidden"></div>
   </div>
@@ -482,6 +486,7 @@
   var wakePhraseEl = document.getElementById('wakePhrase');
   var updateNoteEl = document.getElementById('updateNote');
   var wakePythonEl = document.getElementById('wakePython');
+  var wakeTimingEl = document.getElementById('wakeTiming');
   var logBarEl = document.getElementById('logBar');
   var clearLogBtn = document.getElementById('clearLog');
   var logConfirmEl = document.getElementById('logConfirm');
@@ -601,8 +606,10 @@
     installing: 'بيحمّل ملفات',
     listening: 'بيسمع',
     stopped: 'واقف',
+    paused: 'متوقف مؤقتاً',
     error: 'فيه مشكلة'
   };
+  var FOLLOW_TEXT = 'بسمعك…';
 
   var lastWake = null;
 
@@ -625,19 +632,46 @@
     }
   }, 1000);
 
-  function renderWake(w) {
+  function renderWake(w, s) {
+    s = s || {};
     w = w || {};
     lastWake = w;
     var status = w.status || 'none';
-    wakeStateEl.textContent = (WAKE_TEXT[status] || WAKE_TEXT.none)
+    var label = w.follow ? FOLLOW_TEXT : (WAKE_TEXT[status] || WAKE_TEXT.none);
+    wakeStateEl.textContent = label
       + ((status === 'installing' || status === 'preparing') ? wakeElapsed() : '');
+    wakeStateEl.classList.toggle('follow', !!w.follow);
     wakeStateEl.classList.toggle('on', status === 'listening');
     wakeStateEl.classList.toggle('bad', status === 'error');
     wakePhraseEl.textContent = w.phrase || 'Hey Jarvis';
     wakePythonEl.textContent = w.python ? ('بايثون: ' + w.python) : '';
     wakePythonEl.classList.toggle('hidden', !w.python);
+    var t = w.timing;
+    if (t && t.total) {
+      var sec = function (ms) {
+        ms = ms || 0;
+        return ms < 1000 ? (ms / 1000).toFixed(2) : (ms / 1000).toFixed(1);
+      };
+      var line = 'آخر طلب: سمع ' + sec(t.rec) + ' · حوّل ' + sec(t.stt)
+        + ' · بعت ' + sec(t.post);
+      var taskMs = s.task_ms || 0;
+      if (taskMs) {
+        line += ' · نفّذ ' + sec(taskMs) + ' = ' + sec((t.total || 0) + taskMs) + ' ثانية';
+      } else {
+        line += ' = ' + sec(t.total) + ' ثانية';
+      }
+      wakeTimingEl.textContent = line;
+      wakeTimingEl.classList.remove('hidden');
+    } else {
+      wakeTimingEl.classList.add('hidden');
+      wakeTimingEl.textContent = '';
+    }
+    var paused = status === 'paused';
+    wakeStopBtn.textContent = paused ? 'شغّل' : 'قف';
+    wakeStopBtn.setAttribute('data-paused', paused ? '1' : '0');
+    wakeStopBtn.classList.toggle('stopped', paused);
     wakeStopBtn.classList.toggle('hidden',
-      !(status === 'listening' || status === 'installing' || status === 'preparing'));
+      !(paused || status === 'listening' || status === 'installing' || status === 'preparing'));
 
     var progress = w.progress;
     if (progress && progress.total) {
@@ -669,21 +703,22 @@
   }
 
   wakeStopBtn.addEventListener('click', function () {
+    var paused = wakeStopBtn.getAttribute('data-paused') === '1';
     wakeStopBtn.disabled = true;
-    fetch('/api/wake/stop', {
+    fetch(paused ? '/api/wake/start' : '/api/wake/stop', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: '{}'
     }).catch(function () {})
       .then(function () {
         wakeStopBtn.disabled = false;
-        toast('الاستماع وقف');
+        toast(paused ? 'الاستماع رجع' : 'الاستماع وقف مؤقتاً');
         refresh();
       });
   });
 
   function applyState(s) {
-    renderWake(s.wake);
+    renderWake(s.wake, s);
     var updateMessage = (s.update && s.update.message) || '';
     updateNoteEl.textContent = updateMessage;
     updateNoteEl.classList.toggle('hidden', !updateMessage);
