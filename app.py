@@ -909,6 +909,7 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
 # --------------------------------------------------------------- الاستماع
 _wake_cancel = threading.Event()
 _wake_process = {}
+_wake_ready = {"ok": False}
 _server_port = {"port": PORT}
 
 
@@ -1452,7 +1453,26 @@ def _wake_pump(process) -> None:
         _wake_say("الاستماع وقف.")
 
 
-def _wake_launch(python) -> None:
+def _wake_installed(python) -> bool:
+    """هل المكتبات متثبتة على بايثون 3.12؟ بنسأل البايثون نفسه."""
+    if _wake_ready.get("ok"):
+        return True
+    try:
+        result = subprocess.run(
+            python + ["-c", "import sounddevice, numpy, openwakeword, google.genai"],
+            capture_output=True, text=True, timeout=120,
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception:
+        return False
+    if result.returncode == 0:
+        _wake_ready["ok"] = True
+        return True
+    return False
+
+
+def _wake_launch(python):
+    """بتشغّل المستمع كعملية مخفية. بترجع العملية، أو None لو مش قادرة."""
     env = dict(os.environ)
     keys = _read_keys()
     if keys:
@@ -1466,58 +1486,119 @@ def _wake_launch(python) -> None:
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except Exception as exc:
-        message = "مش قادر أشغّل الاستماع (%s)." % type(exc).__name__
-        _wake_set("error", message)
-        _wake_say(message)
-        return
+        _wake_say("مش قادر أشغّل الاستماع (%s)." % type(exc).__name__)
+        return None
     with _lock:
         _wake_process["proc"] = process
-    _wake_set("listening")
-    _wake_say("الاستماع شغال.")
-    threading.Thread(target=_wake_pump, args=(process,), daemon=True).start()
+    return process
 
 
-def _wake_run() -> None:
-    _wake_say("بجهّز ملف الاستماع…")
-    problem = _wake_write_listener()
-    if problem:
-        _wake_set("error", problem)
-        _wake_say(problem)
-        return
-    python = _wake_python()
-    if not python:
-        message = ("محتاج Python 3.12 على الجهاز عشان الاستماع يشتغل. "
-                   "ثبّته من python.org وبعدين دوس تاني.")
-        _wake_set("error", message)
-        _wake_say(message)
-        return
-    problem = _wake_install(python)
-    if problem:
-        _wake_set("error", problem)
-        _wake_say(problem)
-        return
+def _wake_pump(process) -> None:
+    """بتقرا مخرجات المستمع سطر سطر لحد ما العملية تقف."""
+    try:
+        for line in process.stdout:
+            line = (line or "").strip()
+            if line:
+                _wake_say(line)
+    except Exception:
+        pass
+    try:
+        process.wait(timeout=5)
+    except Exception:
+        pass
+    with _lock:
+        _wake_process.pop("proc", None)
+
+
+def _wake_supervisor() -> None:
+    """بتشغّل الاستماع لوحدها من غير أي زرار.
+
+    لو المكتبات ناقصة بتنزّلها وتثبتها، وبعدها تشغّل المستمع. ولو المستمع وقف
+    (مايك مشغول مثلًا) أو النت قطع، بتستنى وتعيد من غير ما تطلب من حد يدوس.
+    الحاجات اللي مش هتتحل بإعادة المحاولة بس هي اللي بتوقفها: مفيش بايثون
+    3.12، أو مفيش نسخة onnxruntime تنفع على الجهاز.
+    """
+    attempt = 0
+    while not _wake_cancel.is_set():
+        attempt += 1
+        _wake_set("preparing")
+        problem = _wake_write_listener()
+        if problem:
+            _wake_set("error", problem)
+            _wake_say(problem)
+            return
+        python = _wake_python()
+        if not python:
+            message = ("محتاج Python 3.12 على الجهاز عشان الاستماع يشتغل. "
+                       "ثبّته من python.org، والبرنامج هيشغّل الاستماع لوحده بعدها.")
+            _wake_set("error", message)
+            _wake_say(message)
+            return
+        if not _wake_installed(python):
+            _wake_set("installing")
+            _wake_say("ناقص ملفات الاستماع، بنزّلها لوحدنا…")
+            problem = _wake_install(python)
+            if problem:
+                _wake_set("error", problem)
+                _wake_say(problem)
+                return
+            if _wake_cancel.is_set():
+                break
+            _wake_ready["ok"] = True
+        if _wake_cancel.is_set():
+            break
+        _wake_set("preparing")
+        process = _wake_launch(python)
+        if process is None:
+            wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
+            _wake_say("هستنى %d دقيقة وأجرب أشغّله تاني." % max(1, wait // 60))
+            if _wake_cancel.wait(wait):
+                break
+            continue
+        _wake_set("listening")
+        _wake_say("الاستماع شغال.")
+        _wake_pump(process)
+        if _wake_cancel.is_set():
+            break
+        wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
+        _wake_set("preparing")
+        _wake_say("الاستماع وقف. هستنى %d دقيقة وأشغّله تاني لوحده." % max(1, wait // 60))
+        if _wake_cancel.wait(wait):
+            break
+    _wake_clear_progress()
     if _wake_cancel.is_set():
         _wake_set("stopped", "")
-        return
-    _wake_launch(python)
 
 
 def _wake_start() -> bool:
+    """بتبدأ المشرف اللي بيشغّل الاستماع لوحده (بتتنادى عند فتح البرنامج)."""
     with _lock:
         wake = _state.setdefault("wake", {})
-        if wake.get("status") in ("installing", "listening"):
+        if wake.get("status") in ("installing", "listening", "preparing"):
             return False
-        wake["status"] = "installing"
+        wake["status"] = "preparing"
         wake["message"] = ""
         wake["lines"] = []
+        wake["progress"] = None
         wake["started_at"] = time.time()
     _wake_cancel.clear()
-    threading.Thread(target=_wake_run, daemon=True).start()
+    threading.Thread(target=_wake_supervisor, daemon=True).start()
     return True
 
 
+def _wake_autostart() -> None:
+    """الاستماع بيشتغل لوحده أول ما البرنامج يفتح، مفيش زرار بيشغّله."""
+    if os.environ.get("WINDOWS_USE_GUI_NO_WAKE") == "1":
+        log("wake: autostart off (WINDOWS_USE_GUI_NO_WAKE=1)")
+        return
+    if os.name != "nt":
+        return
+    if _wake_start():
+        log("wake: autostart")
+
+
 def _wake_stop() -> None:
-    """بتوقف العملية. التثبيت اللي شغال بيقف عند أول استنى بعده."""
+    """بتوقف الاستماع لحد ما البرنامج يتفتح تاني."""
     _wake_cancel.set()
     with _lock:
         process = _wake_process.pop("proc", None)
@@ -1530,6 +1611,7 @@ def _wake_stop() -> None:
             process.wait(timeout=5)
         except Exception:
             pass
+    _wake_clear_progress()
     _wake_set("stopped", "")
     _wake_say("الاستماع وقف.")
 
@@ -1917,6 +1999,8 @@ def main() -> int:
     print("windows-use GUI is running at: %s" % url)
     print("Leave this window open. Close it to stop the app.")
     log("started on %s (key file: %s)" % (url, "found" if _read_key_file() else "none"))
+
+    _wake_autostart()
 
     if os.environ.get("WINDOWS_USE_GUI_NO_BROWSER") != "1":
         threading.Timer(0.8, lambda: _open_browser(url)).start()

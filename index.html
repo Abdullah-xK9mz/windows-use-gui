@@ -400,7 +400,6 @@
       <span class="waketitle">الاستماع بالصوت</span>
       <span id="wakeState" class="wakestate">مش شغال</span>
       <span class="wakespacer"></span>
-      <button id="wakeStart" class="wakebtn" type="button">شغّل الاستماع</button>
       <button id="wakeStop" class="wakestop hidden" type="button">قف</button>
     </div>
     <div id="wakeProg" class="wakeprog hidden"></div>
@@ -461,7 +460,6 @@
   var batchMsgEl = document.getElementById('batchMsg');
   var batchNoteEl = document.getElementById('batchNote');
   var wakeStateEl = document.getElementById('wakeState');
-  var wakeStartBtn = document.getElementById('wakeStart');
   var wakeStopBtn = document.getElementById('wakeStop');
   var wakeLinesEl = document.getElementById('wakeLines');
   var wakeProgEl = document.getElementById('wakeProg');
@@ -579,8 +577,9 @@
   });
 
   var WAKE_TEXT = {
-    none: 'مش شغال',
-    installing: 'بيثبّت…',
+    none: 'بيجهّز',
+    preparing: 'بيجهّز',
+    installing: 'بيحمّل ملفات',
     listening: 'بيسمع',
     stopped: 'واقف',
     error: 'فيه مشكلة'
@@ -600,8 +599,8 @@
 
   // التثبيت ممكن ياخد دقايق، فالعداد بيمشي كل ثانية عشان يبان إنه شغال.
   setInterval(function () {
-    if (lastWake && lastWake.status === 'installing') {
-      wakeStateEl.textContent = WAKE_TEXT.installing + wakeElapsed();
+    if (lastWake && (lastWake.status === 'installing' || lastWake.status === 'preparing')) {
+      wakeStateEl.textContent = (WAKE_TEXT[lastWake.status] || WAKE_TEXT.none) + wakeElapsed();
     }
   }, 1000);
 
@@ -610,11 +609,11 @@
     lastWake = w;
     var status = w.status || 'none';
     wakeStateEl.textContent = (WAKE_TEXT[status] || WAKE_TEXT.none)
-      + (status === 'installing' ? wakeElapsed() : '');
+      + ((status === 'installing' || status === 'preparing') ? wakeElapsed() : '');
     wakeStateEl.classList.toggle('on', status === 'listening');
     wakeStateEl.classList.toggle('bad', status === 'error');
-    wakeStartBtn.disabled = (status === 'installing' || status === 'listening');
-    wakeStopBtn.classList.toggle('hidden', !(status === 'listening' || status === 'installing'));
+    wakeStopBtn.classList.toggle('hidden',
+      !(status === 'listening' || status === 'installing' || status === 'preparing'));
 
     var progress = w.progress;
     if (progress && progress.total) {
@@ -644,24 +643,6 @@
     }
     wakeLinesEl.classList.toggle('hidden', !lines.length && !w.message);
   }
-
-  wakeStartBtn.addEventListener('click', function () {
-    wakeStartBtn.disabled = true;
-    fetch('/api/wake/start', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: '{}'
-    }).then(function (r) {
-      return r.json().then(function (data) { return {ok: r.ok, data: data}; });
-    }).then(function (res) {
-      if (!res.ok) toast((res.data && res.data.error) || 'مش قادر أشغّل الاستماع.');
-      refresh();
-    }).catch(function () {
-      toast('مش قادر أوصل للبرنامج.');
-    }).then(function () {
-      wakeStartBtn.disabled = false;
-    });
-  });
 
   wakeStopBtn.addEventListener('click', function () {
     wakeStopBtn.disabled = true;
