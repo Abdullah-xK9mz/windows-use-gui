@@ -1681,12 +1681,14 @@ def _wake_file_ok(path, size: int, sha: str) -> bool:
         return False
 
 
-def _wake_fetch_all(python) -> str:
+def _wake_fetch_all(python, items=None) -> str:
     """بينزّل الملفات الناقصة، ملف ورا ملف، وكل واحد بحجمه ورقمه في الكارت.
 
     اللي متثبت خلاص على الجهاز بنفس الإصدار مش بيتنزّل تاني.
     """
-    entries = [("wheel", item) for item in _wake_missing(python)]
+    if items is None:
+        items = _wake_missing(python)
+    entries = [("wheel", item) for item in items]
     entries += [("model", item) for item in WAKE_MODELS]
     total = len(entries)
     skipped = len(WAKE_WHEELS) - len(entries) + len(WAKE_MODELS)
@@ -1827,12 +1829,34 @@ def _wake_pip_stream(python, pip_args):
     return code, "\n".join(tail[-20:])
 
 
-def _wake_pip_once(python):
-    """بيثبت الملفات اللي نزّلناها من القرص، من غير أي إنترنت خالص."""
-    paths = [str(WAKE_DIR / item[1]) for item in _wake_missing(python)]
+# لو الفحص قال إن موديول معيّن ناقص، بنفكّ الحزمة اللي المفروض تجيبه الأول،
+# عشان ملفاته ما تفضلش مخلوطة مع نسخة قديمة.
+WAKE_MODULE_PACKAGES = {
+    "sounddevice": "sounddevice",
+    "_sounddevice_data": "sounddevice",
+}
+
+
+def _wake_pip_once(python, items=None, missing_module: str = ""):
+    """بيثبت الملفات اللي نزّلناها من القرص بالقوة، من غير أي إنترنت خالص.
+
+    --force-reinstall مقصود: نفس رقم النسخة مش سبب كافي إن pip يقول
+    "متثبتة خلاص" ويسيب ملف ناقص زي حزمة الصوت.
+    """
+    if items is None:
+        items = _wake_missing(python)
+    paths = [str(WAKE_DIR / item[1]) for item in items]
     if not paths:
         return 0, ""
-    return _wake_pip_stream(python, ["--no-index", "--no-deps", "--upgrade"] + paths)
+    drop = WAKE_MODULE_PACKAGES.get((missing_module or "").strip(), "")
+    if drop:
+        code, blob = _wake_pip_stream(python, ["uninstall", "-y", drop])
+        log("wake: uninstall %s -> %s" % (drop, code))
+        if code != 0:
+            _wake_say("مش قادر أشيل النسخة القديمة من %s، هجرب أثبّت فوقها." % drop)
+    log("wake: installing %d files from %s (force)" % (len(paths), WAKE_DIR))
+    return _wake_pip_stream(
+        python, ["--no-index", "--no-deps", "--force-reinstall", "--upgrade"] + paths)
 
 
 def _wake_install(python) -> str:
@@ -1851,7 +1875,16 @@ def _wake_install(python) -> str:
 
 
 def _wake_install_locked(python) -> str:
-    problem = _wake_fetch_all(python)
+    answer = _wake_probe.get("answer") or {}
+    missing_module = str(answer.get("missing") or "")
+    if missing_module:
+        # الفحص قال إن موديول ناقص: بنعيد تثبيت كل الملفات بالقوة، مش
+        # بنسيب أرقام النسخ تقرر.
+        items = list(WAKE_WHEELS)
+        _wake_say("ناقص %s، فهعيد تثبيت ملفات الاستماع كلها بالقوة." % missing_module)
+    else:
+        items = _wake_missing(python)
+    problem = _wake_fetch_all(python, items)
     if problem:
         return "" if problem == "اتلغى" else problem
     attempt = 0
@@ -1863,9 +1896,19 @@ def _wake_install_locked(python) -> str:
             _wake_say("بثبّت المكتبات… أول مرة ممكن تاخد وقت.")
         else:
             _wake_say("بحاول التثبيت تاني (محاولة %d)…" % attempt)
-        code, blob = _wake_pip_once(python)
+        code, blob = _wake_pip_once(python, items, missing_module)
         if code == 0:
-            _wake_say("المكتبات اتثبتت.")
+            names = ", ".join(item[1] for item in items[:3])
+            total = sum(item[3] for item in items)
+            log("wake: installed %d files (%d bytes) from %s; first: %s"
+                % (len(items), total, WAKE_DIR, names))
+            _wake_say("اتثبتت %d ملف (%s) من %s."
+                      % (len(items), _wake_mb(total), WAKE_DIR.name))
+            _wake_ready["ok"] = False
+            if _wake_installed(python):
+                _wake_say("كل المكتبات شغالة.")
+            else:
+                _wake_say("لسه فيه حاجة ناقصة بعد التثبيت، هستنى وأجرب تاني.")
             return ""
         lowered = blob.lower()
         if any(hint in lowered for hint in WAKE_FATAL):
@@ -1923,12 +1966,16 @@ WAKE_PROBE = (
 )
 
 
+_wake_probe = {"answer": {}}
+
+
 def _wake_installed(python) -> bool:
     """هل المكتبات وملفات الموديل موجودة؟ بنسأل بايثون 3.12 نفسه."""
     if _wake_ready.get("ok"):
         return True
     for filename in WAKE_MODEL_FILES:
         if not (WAKE_DIR / filename).exists():
+            _wake_probe["answer"] = {"missing": filename}
             return False
     try:
         result = subprocess.run(
@@ -1944,7 +1991,15 @@ def _wake_installed(python) -> bool:
             answer = json.loads((result.stdout or "").strip().splitlines()[-1])
         except Exception:
             answer = {}
-        if isinstance(answer, dict) and answer.get("broken"):
+        if not isinstance(answer, dict) or not answer:
+            # المخرجات مش JSON واضح: بنمشي على كود الخروج وبس
+            _wake_probe["answer"] = {}
+            _wake_ready["ok"] = True
+            return True
+        _wake_probe["answer"] = answer
+        if answer.get("missing"):
+            return False
+        if answer.get("broken"):
             # متثبتة بس مش راضية تتحمل: مفيش فايدة نعيد التثبيت، بنشغّل
             # المستمع وهو بيقول السبب في سطر واضح.
             _wake_say("المكتبات متثبتة بس مش راضية تتحمل: %s" % answer["broken"])
@@ -2034,6 +2089,13 @@ def _wake_supervisor() -> None:
                 return
             if _wake_cancel.is_set():
                 break
+            if not _wake_installed(python):
+                wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
+                _wake_say("لسه ناقص حاجة في المكتبات. هستنى %d دقيقة وأجرب تاني."
+                          % max(1, wait // 60))
+                if _wake_cancel.wait(wait):
+                    break
+                continue
             _wake_ready["ok"] = True
         if _wake_cancel.is_set():
             break
