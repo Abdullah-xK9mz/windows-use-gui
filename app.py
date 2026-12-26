@@ -868,6 +868,23 @@ VOICE_PROMPT = (
 )
 
 
+def _audio_parts(audio: bytes):
+    """أشكال الجزء اللي بنبعت بيه الصوت، من الأحدث للأقدم.
+
+    إصدارات google-genai بتختلف في توقيع Part.from_bytes، فبنجرب الأول، ولو
+    رفض نجرب الشكل القديم (dict) بدل ما التحويل يفشل من غير سبب واضح.
+    """
+    parts = []
+    try:
+        from google.genai import types
+
+        parts.append(types.Part.from_bytes(data=audio, mime_type="audio/wav"))
+    except Exception as exc:                       # noqa: BLE001
+        log("voice: Part.from_bytes unavailable (%s)" % type(exc).__name__)
+    parts.append({"inline_data": {"mime_type": "audio/wav", "data": audio}})
+    return parts
+
+
 def _transcribe(audio: bytes) -> str:
     """بيحوّل التسجيل لنص بالمصري بموديل Gemini. بيرجع '' لو مفهمش."""
     keys = _read_keys()
@@ -875,22 +892,27 @@ def _transcribe(audio: bytes) -> str:
         return ""
     for key in keys:
         for model in _model_chain(RUN_MODEL):
-            try:
-                from google import genai
-                from google.genai import types
+            response = None
+            last_error = ""
+            for part in _audio_parts(audio):
+                try:
+                    from google import genai
 
-                client = genai.Client(api_key=key)
-                response = client.models.generate_content(
-                    model=model,
-                    contents=[types.Part.from_bytes(data=audio, mime_type="audio/wav"),
-                              VOICE_PROMPT.replace("{phrase}", WAKE_PHRASE)])
-                text = (getattr(response, "text", "") or "").strip()
-            except Exception as exc:
-                detail = "%s: %s" % (type(exc).__name__, exc)
-                log("voice transcription failed on %s (%s)" % (model, detail[:160]))
-                if _is_quota_error(detail) or _is_model_error(detail):
+                    client = genai.Client(api_key=key)
+                    response = client.models.generate_content(
+                        model=model,
+                        contents=[part,
+                                  VOICE_PROMPT.replace("{phrase}", WAKE_PHRASE)])
+                    break
+                except Exception as exc:
+                    last_error = "%s: %s" % (type(exc).__name__, exc)
+                    log("voice transcription failed on %s (%s)" % (model, last_error[:200]))
+                    continue
+            if response is None:
+                if _is_quota_error(last_error) or _is_model_error(last_error):
                     continue
                 return ""
+            text = (getattr(response, "text", "") or "").strip()
             text = " ".join(text.split())
             if text.strip(" .،") in ("فاضي", "فاضيه", ""):
                 return ""
@@ -915,15 +937,13 @@ def _run_voice(audio: bytes, vosk_text: str, gen=None) -> None:
     with _lock:
         _state["slow"] = ""
     if not text:
-        # لو الموديل الكبير مش راضي يشتغل، بنكمل بنص الموديل الصغير بدل ما
-        # نقول مسمعتش حاجة.
-        if heard:
-            log("voice: transcription failed, using the small model text")
-            _run_task(heard, RUN_MODE, RUN_MODEL, THINKING, gen, heard=heard)
-            return
-        _finish_run("مسمعتش كلام واضح، جرّب تاني.", "", "", gen, heard)
+        # نص الموديل الصغير مابيتنفذش أبدًا: كان بيطلع كلام ملهوش معنى
+        # (زي «آش طاح بيرواتها») والمهمة كانت بتتنفذ عليه.
+        log("voice: transcription failed, nothing will run")
+        _finish_run("مسمعتش كلام واضح، جرّب تاني.", "", "", gen, "")
         return
-    log("voice heard: %s" % text[:160])
+    log("voice: audio %.1fs, %d bytes -> heard: %s"
+        % (max(0.0, (len(audio) - 44) / 32000.0), len(audio), text[:160]))
     _run_task(text, RUN_MODE, RUN_MODEL, THINKING, gen, heard=text)
 
 
@@ -2006,13 +2026,14 @@ FOLLOWUP_SECONDS = 10.0      # نافذة المتابعة: تقدر تكمل ك
 BUSY_WAIT_SECONDS = 40.0     # لو البرنامج لسه بينفّذ، نستنى الطلب يخلص
 FRAME = int(SAMPLE_RATE * FRAME_SECONDS)
 WAKE_THRESHOLD = 0.5
-SILENCE_SECONDS = 0.9
+SILENCE_SECONDS = 1.5
 MAX_SECONDS = 12.0
 MIN_SECONDS = 0.6
+MIN_COMMAND_SECONDS = 0.5   # أقل من كده معناها إنه قال الاسم وبس
 
 # مدة الصوت اللي بنحتفظ بيه قبل ما نلقط كلمة التنبيه، عشان التسجيل
 # يبقى فيه الاسم والطلب كاملين من غير ما نستنى الموديل يخلص الجملة.
-PREROLL_SECONDS = 1.2
+PREROLL_SECONDS = 0.3
 
 
 def say(text: str) -> None:
@@ -2274,6 +2295,8 @@ def main() -> int:
     loud_run = 0
     started_at = 0.0
     gate_ok = False          # الاسم اتأكد في النسخة النهائية؟
+    preroll_len = 0          # كام ثانية محفوظة قبل الاسم (مش من كلام الطلب)
+    speech_frames = 0        # كام إطار فيه صوت حقيقي بعد الاسم
     last_final = {}          # آخر نسخة نهائية من الموديل
     # بنحتفظ بآخر ثانيتين صوت، عشان لما نلقط الاسم نبدأ التسجيل من قبلها
     # شوية بدل ما نستنى الموديل يخلص الجملة كلها.
@@ -2295,9 +2318,11 @@ def main() -> int:
                     if loud_run >= 3:
                         speaking = True
                         frames = list(preroll) or [block]
+                        preroll_len = len(frames)
                         silent_for = 0.0
                         recorded_for = len(frames) * FRAME_SECONDS
                         loud_run = 0
+                        speech_frames = 0
                         gate_ok = True       # نافذة المتابعة مش محتاجة الاسم
                         preroll.clear()
                         started_at = now - recorded_for
@@ -2331,6 +2356,8 @@ def main() -> int:
                 if hit:
                     speaking = True
                     frames = list(preroll) or [block]
+                    preroll_len = len(frames)
+                    speech_frames = 0
                     preroll.clear()
                     silent_for = 0.0
                     recorded_for = len(frames) * FRAME_SECONDS
@@ -2344,6 +2371,7 @@ def main() -> int:
                 silent_for += FRAME_SECONDS
             else:
                 silent_for = 0.0
+                speech_frames += 1
             # الموديل ممكن يخلّص جملة وهو لسه بيتكلم: بنشوف الاسم اتأكد ولا لأ
             if mode == "arabic":
                 try:
@@ -2361,6 +2389,13 @@ def main() -> int:
             record_done = time.time()
             if recorded_for < MIN_SECONDS:
                 say("مفيش كلام، بسمع تاني.")
+                frames = []
+                gate_ok = False
+                continue
+            speech_for = speech_frames * FRAME_SECONDS
+            if speech_for < MIN_COMMAND_SECONDS:
+                # قال الاسم وبس (أو التسجيل قطع): بنسأله تاني بدل ما نخمّن
+                say("مسمعتش الطلب. قول «%s» وبعدها طلبك في نفس النفس." % args.phrase)
                 frames = []
                 gate_ok = False
                 continue
