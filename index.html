@@ -27,9 +27,11 @@
     line-height:1.75;
     font-size:16px;
   }
-  .app{max-width:780px;margin:0 auto;padding:26px 16px 60px}
+  .app{max-width:780px;margin:0 auto;padding:24px 16px 56px;
+    display:flex;flex-direction:column;gap:14px}
+  .app > *{margin-top:0}
   header{
-    margin-bottom:16px;
+    margin-bottom:0;
     display:flex;align-items:flex-start;justify-content:space-between;
     gap:14px;flex-wrap:wrap;
   }
@@ -53,7 +55,6 @@
     border:1px solid #cfe0e2;
     border-radius:16px;
     padding:14px 16px;
-    margin-bottom:16px;
     box-shadow:0 1px 2px rgba(16,32,42,.05);
   }
   .keycard h2{margin:0 0 4px;font-size:16px;font-weight:700}
@@ -212,9 +213,24 @@
   .batchnote{color:var(--accent-dark);font-size:13.5px;margin-top:10px}
   .wakecard{
     background:var(--card);border:1px solid var(--line);border-radius:16px;
-    padding:12px 14px;margin-top:14px;
+    padding:14px 16px;
     box-shadow:0 1px 2px rgba(16,32,42,.04);
   }
+  .wakemain{display:flex;align-items:baseline;gap:8px;margin-top:10px}
+  .wakekey{font-size:12.5px;color:var(--muted)}
+  .wakelast{
+    margin-top:8px;font-size:12.5px;color:var(--muted);unicode-bidi:plaintext;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .wakemore{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+  .wakemore summary{
+    cursor:pointer;font-size:12.5px;color:var(--muted);list-style:none;
+    display:flex;align-items:center;gap:6px;
+  }
+  .wakemore summary::-webkit-details-marker{display:none}
+  .wakemore summary::before{content:'▾';font-size:10px;opacity:.6}
+  .wakemore[open] summary::before{content:'▴'}
+  .wakemeta{margin-top:6px;font-size:11.5px;color:var(--muted);unicode-bidi:plaintext}
   .wakehead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .waketitle{font-size:14.5px;font-weight:700}
   .wakestate{
@@ -233,11 +249,11 @@
   .wakebtn:disabled{background:#eef2f4;border-color:#e3e9ee;color:#a9b6bf;cursor:default}
   .wakestop.stopped{background:#e8f4f2;border-color:#b9dcd7;color:var(--accent-dark);font-weight:700}
   .wakestop{
-    background:#fdecea;border:1px solid var(--err-line);color:#7a2018;
+    background:#fff;border:1px solid #cfe0e2;color:var(--accent-dark);
     border-radius:12px;padding:8px 16px;font-family:inherit;font-size:14px;
     font-weight:600;cursor:pointer;
   }
-  .wakestop:hover:not(:disabled){background:#fbd9d4}
+  .wakestop:hover:not(:disabled){background:#f2f8f8}
   .wakestop:disabled{opacity:.6;cursor:default}
   .wakeprog{
     margin-top:8px;font-size:13px;color:var(--accent-dark);
@@ -254,7 +270,6 @@
     margin-top:6px;font-size:11.5px;color:var(--muted);direction:ltr;
     text-align:left;word-break:break-all;unicode-bidi:plaintext;
   }
-  .waketiming{margin-top:4px;font-size:11.5px;color:var(--muted);unicode-bidi:plaintext}
   .wakestate.follow{background:#e8f4f2;border-color:#b9dcd7;color:var(--accent-dark);font-weight:700}
   .bootnote{margin:10px 0 0;padding:9px 12px;border-radius:10px;background:#eef4fb;
     border:1px solid #cfdff2;color:#2c5480;font-size:12.5px;unicode-bidi:plaintext}
@@ -266,10 +281,8 @@
     background:#eef7f6;border:1px solid #cfe6e3;color:var(--accent-dark);
     unicode-bidi:plaintext;
   }
-  .wakephrase{
-    margin-top:7px;font-size:13px;color:var(--muted);unicode-bidi:plaintext;
-  }
-  .wakephrase b{color:var(--accent-dark);font-weight:700}
+  .wakephrase{font-size:16px;color:var(--accent-dark);font-weight:700;
+    unicode-bidi:plaintext}
   .status{
     display:flex;align-items:center;gap:10px;
     background:#eef7f6;
@@ -303,7 +316,20 @@
     background:#f6f8f9;border:1px solid var(--line);border-radius:9px;
     padding:5px 9px;
   }
-  .log{margin-top:18px;display:flex;flex-direction:column;gap:12px}
+  @media (max-width:560px){
+    .app{padding:16px 12px 40px;gap:12px}
+    header{flex-direction:column;align-items:stretch;gap:12px}
+    header .titles{flex:none}
+    .toplinks{width:100%}
+    .toplinks button{flex:1}
+    .composer{padding:12px}
+    .status{flex-wrap:wrap;row-gap:8px}
+    .status .label{flex-basis:100%;order:2}
+    .status .canceltask{order:3}
+    .card-task{font-size:14px}
+    h1{font-size:19px}
+  }
+  .log{margin-top:0;display:flex;flex-direction:column;gap:12px}
   .card{
     background:var(--card);
     border:1px solid var(--line);
@@ -437,11 +463,18 @@
       <button id="wakeRetry" class="wakestop stopped hidden" type="button">جرّب تاني</button>
       <button id="wakeStop" class="wakestop hidden" type="button">قف</button>
     </div>
-    <div class="wakephrase">كلمة التنبيه: <b id="wakePhrase">Hey Jarvis</b></div>
-    <div id="wakePython" class="wakepython hidden"></div>
-    <div id="wakeTiming" class="waketiming hidden"></div>
+    <div class="wakemain">
+      <span class="wakekey">كلمة التنبيه</span>
+      <b id="wakePhrase" class="wakephrase">يا اينو</b>
+    </div>
     <div id="wakeProg" class="wakeprog hidden"></div>
-    <div id="wakeLines" class="wakelines hidden"></div>
+    <div id="wakeLast" class="wakelast hidden"></div>
+    <details id="wakeMore" class="wakemore hidden">
+      <summary>تفاصيل</summary>
+      <div id="wakePython" class="wakemeta hidden"></div>
+      <div id="wakeTiming" class="wakemeta hidden"></div>
+      <div id="wakeLines" class="wakelines hidden"></div>
+    </details>
   </div>
   <div id="micNote" class="note hidden">المتصفح ده مش بيدعم الإدخال الصوتي. استخدم Edge أو Chrome، أو اكتب المهمة عادي.</div>
 
@@ -507,6 +540,8 @@
   var wakeStopBtn = document.getElementById('wakeStop');
   var wakeRetryBtn = document.getElementById('wakeRetry');
   var wakeLinesEl = document.getElementById('wakeLines');
+  var wakeLastEl = document.getElementById('wakeLast');
+  var wakeMoreEl = document.getElementById('wakeMore');
   var wakeProgEl = document.getElementById('wakeProg');
   var wakePhraseEl = document.getElementById('wakePhrase');
   var updateNoteEl = document.getElementById('updateNote');
@@ -737,6 +772,18 @@
       wakeLinesEl.appendChild(msg);
     }
     wakeLinesEl.classList.toggle('hidden', !lines.length && !w.message);
+
+    // قدام المستخدم: آخر سطر مفيد بس. الباقي كله جوه "تفاصيل".
+    var last = '';
+    for (var i = lines.length - 1; i >= 0; i -= 1) {
+      if (lines[i] && lines[i].indexOf('@@') !== 0) { last = lines[i]; break; }
+    }
+    if (!last) last = w.message || '';
+    wakeLastEl.textContent = last;
+    wakeLastEl.classList.toggle('hidden', !last || !!progress);
+
+    var hasMore = !!(w.python || (w.timing && w.timing.total) || lines.length || w.message);
+    wakeMoreEl.classList.toggle('hidden', !hasMore);
   }
 
   wakeStopBtn.addEventListener('click', function () {
