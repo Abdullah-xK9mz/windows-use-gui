@@ -88,7 +88,18 @@ WAKE_WAITS = (60, 120, 300, 600, 1200)
 WAKE_WAIT_MAX = 1800
 WAKE_FATAL = ("no matching distribution", "could not find a version",
               "not supported on this platform", "is not a supported wheel")
-WAKE_WHEEL_JSON = "https://pypi.org/pypi/onnxruntime/json"
+# ملف onnxruntime المثبّت: نفس الملف بالاسم والحجم والبصمة كل مرة، مش
+# "أحدث نسخة على PyPI". عشان نغيّر النسخة، السطرين دول وبس.
+# بايثون 3.12 على ويندوز 64 بت. متغيّرش الملف ده في تحديث عادي.
+WAKE_WHEEL = {
+    "filename": "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+    "url": ("https://files.pythonhosted.org/packages/a9/3e/"
+            "27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/"
+            "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl"),
+    "size": 16698767,
+    "sha256": "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
+}
+WAKE_WHEEL_LABEL = "onnxruntime"
 WAKE_CHUNK = 262144
 UPDATE_FILES = ("app.py", "index.html")
 UPDATE_TIMEOUT = 20
@@ -1188,27 +1199,6 @@ def _wake_clear_progress() -> None:
         _state.setdefault("wake", {})["progress"] = None
 
 
-def _wake_wheel_info():
-    """بندوّر في PyPI على ويل onnxruntime اللي ينفع لبايثون 3.12 على ويندوز 64."""
-    request = urllib.request.Request(WAKE_WHEEL_JSON,
-                                     headers={"User-Agent": "windows-use-gui"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    for item in data.get("urls") or []:
-        name = (item.get("filename") or "").lower()
-        if not name.endswith(".whl"):
-            continue
-        if "cp312" not in name or "win_amd64" not in name or "abi3" in name:
-            continue
-        return {
-            "url": item.get("url") or "",
-            "filename": item.get("filename") or "",
-            "size": int(item.get("size") or 0),
-            "sha256": ((item.get("digests") or {}).get("sha256") or ""),
-        }
-    return None
-
-
 def _wake_meta_path(target):
     return target.with_name(target.name + ".json")
 
@@ -1366,6 +1356,12 @@ def _wake_download(url: str, target, size: int, label: str) -> str:
                         os.fsync(handle.fileno())
                     except OSError:
                         pass
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 410):
+                _wake_say("ملف onnxruntime المثبّت مش موجود على السيرفر دلوقتي (%d). "
+                          "هفضل أحاول، ومش هغيّر الملف ولا همسح اللي نزّلته." % exc.code)
+            else:
+                _wake_say("التنزيل وقف (%s)." % exc.code)
         except Exception as exc:
             _wake_say("التنزيل وقف (%s)." % type(exc).__name__)
         have = target.stat().st_size if target.exists() else 0
@@ -1384,40 +1380,37 @@ def _wake_download(url: str, target, size: int, label: str) -> str:
 
 
 def _wake_wheel_file():
-    """بترجع (مسار ويل onnxruntime، رسالة خطأ)."""
-    info = None
-    while info is None:
+    """بترجع (مسار ويل onnxruntime المثبّت، رسالة خطأ).
+
+    بننزّل ملف واحد بالظبط، اسمه وحجمه وبصمته معروفين، فمفيش أي احتمال إن
+    الهدف يتغيّر بين مرة ومرة أو إن اللي نزّلناه يترمي عشان "الملف اتغيّر".
+    """
+    target = WAKE_DIR / WAKE_WHEEL["filename"]
+    log("wake: pinned wheel %s size=%d sha256=%s" % (
+        WAKE_WHEEL["filename"], WAKE_WHEEL["size"], WAKE_WHEEL["sha256"]))
+    for _ in range(3):
         if _wake_cancel.is_set():
             return "", "اتلغى"
-        try:
-            info = _wake_wheel_info()
-        except Exception:
-            _wake_say("مش قادر أوصل لـ PyPI. هستنى دقيقة وأجرب تاني.")
-            if _wake_cancel.wait(60):
-                return "", "اتلغى"
-            continue
-        if info is None:
-            return "", "مفيش نسخة onnxruntime تنفع على بايثون 3.12 على الجهاز ده."
-
-    target = WAKE_DIR / info["filename"]
-    for _ in range(3):
-        problem = _wake_download(info["url"], target, info["size"], "onnxruntime")
+        problem = _wake_download(WAKE_WHEEL["url"], target, WAKE_WHEEL["size"],
+                                 WAKE_WHEEL_LABEL)
         if problem:
             return "", problem
-        if info["size"] and target.stat().st_size != info["size"]:
-            _wake_say("الملف ناقص، هنزّله تاني.")
+        size = target.stat().st_size if target.exists() else 0
+        if size != WAKE_WHEEL["size"]:
+            _wake_say("الملف ناقص (%s من %s)، هكمّله."
+                      % (_wake_mb(size), _wake_mb(WAKE_WHEEL["size"])))
             continue
-        if info["sha256"]:
-            digest = hashlib.sha256()
-            with open(target, "rb") as handle:
-                for block in iter(lambda: handle.read(1024 * 1024), b""):
-                    digest.update(block)
-            if digest.hexdigest().lower() != info["sha256"].lower():
-                _wake_say("الملف مش مطابق للأصل، هنزّله تاني.")
-                _wake_truncate(target, 0)
-                _wake_write_meta(target, {})
-                continue
+        digest = hashlib.sha256()
+        with open(target, "rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest().lower() != WAKE_WHEEL["sha256"].lower():
+            _wake_say("الملف اللي عندي فيه بايتات غلط، هنزّله من الأول مرة واحدة.")
+            _wake_truncate(target, 0)
+            _wake_write_meta(target, {})
+            continue
         _wake_clear_progress()
+        log("wake: wheel ready %s (%d bytes)" % (target, WAKE_WHEEL["size"]))
         return str(target), ""
     return "", "مش قادر أنزّل onnxruntime كامل. جرب تاني لما النت يبقى أحسن."
 
