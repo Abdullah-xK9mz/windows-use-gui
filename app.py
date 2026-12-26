@@ -5309,13 +5309,13 @@ def _python_problem() -> str:
     """جملة واحدة لو البرنامج شغال على بايثون مش صالح، وإلا نص فاضي."""
     if os.name != "nt":
         return ""
+    if sys.version_info[:2] == (3, 12):
+        return ""            # إحنا على 3.12 خلاص، مفيش مشكلة
     saved = _wake_python_saved()
     if not saved:
         return ""
     exe = saved[-1]
     current = sys.executable or ""
-    if os.path.normcase(os.path.abspath(exe)) == os.path.normcase(os.path.abspath(current)):
-        return ""
     return ("البرنامج شغال على بايثون غلط (%s). لازم يشتغل على %s اللي فيه المكتبات. "
             "اقفل البرنامج وافتحه تاني من «تشغيل.vbs»." % (current, exe))
 
@@ -5329,6 +5329,9 @@ def _rehome_to_saved_python() -> bool:
     بنخرج. أي فشل بيتسجل في التقرير والبرنامج بيكمل زي ما هو.
     """
     if os.name != "nt" or os.environ.get("WINDOWS_USE_GUI_REHOME") == "1":
+        return False
+    if sys.version_info[:2] == (3, 12):
+        _diag_set("python", True, "")
         return False
     saved = _wake_python_saved()
     if not saved:
@@ -5384,6 +5387,7 @@ def _open_browser(url: str) -> None:
 
 
 def main() -> int:
+    log("app: main() starting on %s (%s)" % (sys.executable, sys.version.split()[0]))
     # الأول: نتأكد إننا شغالين على البايثون اللي فيه المكتبات (3.12)
     if _rehome_to_saved_python():
         return 0
