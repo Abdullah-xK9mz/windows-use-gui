@@ -919,13 +919,15 @@ def _wake_say(line: str) -> None:
         wake = _state.setdefault("wake", {})
         lines = wake.setdefault("lines", [])
         lines.append(line)
-        del lines[:-6]
+        del lines[:-8]
     log("wake: " + line)
 
 
 def _wake_set(status: str, message: str = "") -> None:
     with _lock:
         wake = _state.setdefault("wake", {})
+        if status != wake.get("status") or status in ("installing", "listening"):
+            wake["started_at"] = time.time()
         wake["status"] = status
         wake["message"] = message
 
@@ -1155,6 +1157,110 @@ def _wake_write_listener() -> str:
     return ""
 
 
+def _wake_package_name(line: str) -> str:
+    """بنطلع اسم الباكدج من سطر pip، سواء كان لينك تحميل أو اسم مطلوب."""
+    tokens = [t for t in line.replace("(", " ").replace(")", " ").split() if t]
+    filename = ""
+    for token in tokens:
+        if token.lower().endswith((".whl", ".tar.gz", ".zip")):
+            filename = token
+    if filename:
+        base = filename.rsplit("/", 1)[-1]      # نشيل اللينك ونسيب اسم الملف
+        for suffix in (".whl", ".tar.gz", ".zip"):
+            if base.lower().endswith(suffix):
+                base = base[: -len(suffix)]
+                break
+        return base.split("-")[0][:40]
+    if not tokens:
+        return ""
+    name = tokens[-1]
+    for separator in ("==", ">=", "<=", "~=", "!=", ">", "<", "["):
+        name = name.split(separator)[0]
+    return name.strip()[:40]
+
+
+def _wake_pip_line(line: str, downloading: str) -> str:
+    """بتحوّل سطر pip لسطر عربي قصير، وبترجع اسم الباكدج اللي بيتنزّل دلوقتي."""
+    lowered = line.lower()
+
+    if lowered.startswith(("downloading", "using cached", "obtaining")):
+        name = _wake_package_name(line)
+        if downloading and name and name != downloading:
+            _wake_say("خلص تحميل %s." % downloading)
+        if name:
+            _wake_say(("بنزّل %s…" if lowered.startswith("downloading") else "موجود في الكاش: %s…") % name)
+        return name or downloading
+
+    if lowered.startswith("collecting"):
+        name = _wake_package_name(line)
+        if downloading:
+            _wake_say("خلص تحميل %s." % downloading)
+            downloading = ""
+        if name and name.lower() != "collected":
+            _wake_say("بجيب %s…" % name)
+        return downloading
+
+    if lowered.startswith("installing collected packages"):
+        if downloading:
+            _wake_say("خلص تحميل %s." % downloading)
+            downloading = ""
+        _wake_say("بثبّت اللي نزل…")
+        return ""
+
+    if lowered.startswith("successfully installed"):
+        if downloading:
+            _wake_say("خلص تحميل %s." % downloading)
+            downloading = ""
+        _wake_say("خلص تثبيت: %s" % line[len("Successfully installed"):].strip()[:120])
+        return ""
+
+    if lowered.startswith("requirement already satisfied"):
+        return downloading
+
+    if lowered.startswith(("error", "exception", "warning")):
+        _wake_say("سطر من pip: %s" % line[:150])
+        return downloading
+
+    return downloading
+
+
+def _wake_pip_once(python):
+    """محاولة تثبيت واحدة، وبنعرض سطور pip وهي نازلة. بترجع (الكود، آخر الكلام)."""
+    command = python + ["-u", "-m", "pip", "install", "--upgrade",
+                        "--progress-bar", "off",
+                        "--timeout", "120", "--retries", "10"] + list(WAKE_PACKAGES)
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    try:
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, env=env,
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception as exc:
+        return 1, "%s: %s" % (type(exc).__name__, exc)
+
+    tail = []
+    downloading = ""
+    try:
+        for raw in process.stdout:
+            line = (raw or "").strip()
+            if not line:
+                continue
+            tail.append(line)
+            del tail[:-40]
+            downloading = _wake_pip_line(line, downloading)
+    except Exception:
+        pass
+    if downloading:
+        _wake_say("خلص تحميل %s." % downloading)
+    try:
+        code = process.wait(timeout=7200)
+    except Exception:
+        code = 1
+    return code, "\n".join(tail[-20:])
+
+
 def _wake_install(python) -> str:
     """بتثبت المكتبات من غير حد أقصى للمحاولات. بترجع رسالة خطأ أو نص فاضي."""
     attempt = 0
@@ -1164,18 +1270,9 @@ def _wake_install(python) -> str:
             return ""
         if attempt == 1:
             _wake_say("بثبّت المكتبات… أول مرة ممكن تاخد وقت.")
-        try:
-            result = subprocess.run(
-                python + ["-m", "pip", "install", "--upgrade",
-                          "--timeout", "120", "--retries", "10"] + list(WAKE_PACKAGES),
-                capture_output=True, text=True, timeout=7200,
-                creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
-            blob = ((result.stdout or "") + (result.stderr or "")).strip()
-            code = result.returncode
-        except Exception as exc:
-            blob = "%s: %s" % (type(exc).__name__, exc)
-            code = 1
+        else:
+            _wake_say("بحاول التثبيت تاني (محاولة %d)…" % attempt)
+        code, blob = _wake_pip_once(python)
         if code == 0:
             _wake_say("المكتبات اتثبتت.")
             return ""
@@ -1272,6 +1369,7 @@ def _wake_start() -> bool:
         wake["status"] = "installing"
         wake["message"] = ""
         wake["lines"] = []
+        wake["started_at"] = time.time()
     _wake_cancel.clear()
     threading.Thread(target=_wake_run, daemon=True).start()
     return True

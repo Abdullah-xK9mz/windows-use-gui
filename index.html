@@ -579,10 +579,27 @@
     error: 'فيه مشكلة'
   };
 
+  var lastWake = null;
+
+  function wakeElapsed() {
+    if (!lastWake || !lastWake.started_at) return '';
+    var secs = Math.max(0, Math.floor(Date.now() / 1000 - lastWake.started_at));
+    return ' ' + fmt(secs);
+  }
+
+  // التثبيت ممكن ياخد دقايق، فالعداد بيمشي كل ثانية عشان يبان إنه شغال.
+  setInterval(function () {
+    if (lastWake && lastWake.status === 'installing') {
+      wakeStateEl.textContent = WAKE_TEXT.installing + wakeElapsed();
+    }
+  }, 1000);
+
   function renderWake(w) {
     w = w || {};
+    lastWake = w;
     var status = w.status || 'none';
-    wakeStateEl.textContent = WAKE_TEXT[status] || WAKE_TEXT.none;
+    wakeStateEl.textContent = (WAKE_TEXT[status] || WAKE_TEXT.none)
+      + (status === 'installing' ? wakeElapsed() : '');
     wakeStateEl.classList.toggle('on', status === 'listening');
     wakeStateEl.classList.toggle('bad', status === 'error');
     wakeStartBtn.disabled = (status === 'installing' || status === 'listening');
