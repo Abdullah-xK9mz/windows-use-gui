@@ -5648,6 +5648,7 @@ def _diag_text() -> str:
     lines.append("- التقرير بيتكتب في أول مكان ينفع من: %s"
                  % "، ".join(str(t) for t in _diag_targets()))
     lines.append("- البورت: %s" % _server_port["port"])
+    lines.append("- المتصفح: %s" % (_browser_exe() or "الافتراضي"))
     lines.append("- الصفحة مفتوحة: %s" % ("أيوه" if time.time() - _page_seen["at"] <= 15
                                           else "لأ (آخر مرة من %d ثانية)"
                                           % (time.time() - _page_seen["at"])))
@@ -6166,7 +6167,43 @@ def _is_background() -> bool:
     return os.environ.get("WINDOWS_USE_GUI_BACKGROUND") == "1"
 
 
+# المتصفح اللي بيفتح البرنامج: إيدج الأول (الكلام العربي شغال فيه)، وبعده
+# كروم، وبعدهم المتصفح الافتراضي. بريف مابيدعمش تحويل الكلام العربي خالص.
+BROWSER_PATHS = (
+    ("msedge.exe", (("Microsoft", "Edge", "Application", "msedge.exe"),)),
+    ("chrome.exe", (("Google", "Chrome", "Application", "chrome.exe"),)),
+)
+BROWSER_ROOTS = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
+
+
+def _browser_exe() -> str:
+    """مسار إيدج لو موجود، وبعده كروم، وإلا نص فاضي."""
+    if os.name != "nt":
+        return ""
+    roots = []
+    for name in BROWSER_ROOTS:
+        value = os.environ.get(name) or os.environ.get(name.lower())
+        if value:
+            roots.append(value)
+    for exe, relatives in BROWSER_PATHS:
+        for parts in relatives:
+            for root in roots:
+                candidate = os.path.join(root, *parts)
+                if os.path.isfile(candidate):
+                    return candidate
+    return ""
+
+
 def _open_browser(url: str) -> None:
+    exe = _browser_exe()
+    if exe:
+        try:
+            subprocess.Popen([exe, url], creationflags=CREATE_NO_WINDOW, close_fds=True)
+            log("opened in %s" % os.path.basename(exe))
+            return
+        except Exception as exc:                   # noqa: BLE001
+            log("could not start %s (%s), using the default browser"
+                % (os.path.basename(exe), type(exc).__name__))
     try:
         webbrowser.open(url)
     except Exception:

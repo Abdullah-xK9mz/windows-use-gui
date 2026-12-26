@@ -611,7 +611,7 @@
   var speechStateEl = document.getElementById('speechState');
   var speechHeardEl = document.getElementById('speechHeard');
   var speech = {rec: null, on: false, queue: [], busy: false, timer: null,
-                last: '', heard: ''};
+                watchdog: null, last: '', heard: ''};
 
   function speechSupported() {
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -674,9 +674,21 @@
     })();
   }
 
+  function isBrave() {
+    return !!(navigator.brave && navigator.brave.isBrave);
+  }
+
   function speechStart() {
     if (!speechSupported()) {
       toast('المتصفح ده مش بيدعم الكلام. استخدم Chrome أو Edge.');
+      return;
+    }
+    if (isBrave()) {
+      // بريف بيسجّل المايك بس مابيرجّعش نص عربي خالص
+      showHeard('');
+      if (speechStateEl) speechStateEl.textContent = 'بريف مش بيدعم الكلام';
+      speechBar.classList.remove('hidden');
+      toast('المتصفح ده (Brave) مش بيرجّع كلام عربي. افتح البرنامج في Edge أو Chrome.');
       return;
     }
     var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -714,6 +726,13 @@
         try { rec.start(); } catch (err) {}
       }
     };
+    // لو دقيقة عدت ومفيش أي كلمة وصلت، نقول السبب بدل ما يفضل مستني
+    clearTimeout(speech.watchdog);
+    speech.watchdog = setTimeout(function () {
+      if (speech.on && !speech.heard && speechStateEl) {
+        speechStateEl.textContent = 'مفيش كلام وصل — لو المتصفح Brave افتح البرنامج في Edge';
+      }
+    }, 8000);
     speech.rec = rec;
     speech.on = true;
     try { rec.start(); } catch (err) {}
@@ -726,6 +745,7 @@
   function speechOff() {
     speech.on = false;
     clearTimeout(speech.timer);
+    clearTimeout(speech.watchdog);
     if (speech.rec) {
       try { speech.rec.stop(); } catch (err) {}
       try { speech.rec.abort(); } catch (err) {}
