@@ -291,6 +291,13 @@
     background:#fff;border:1px solid #cfe6e3;border-radius:9px;
     padding:1px 9px;font-size:13px;flex:0 0 auto;
   }
+  .status .canceltask{
+    flex:0 0 auto;border:1px solid #e3b4b4;background:#fff;color:#a32626;
+    border-radius:10px;padding:5px 12px;font-size:13px;font-weight:700;
+    font-family:inherit;cursor:pointer;
+  }
+  .status .canceltask:hover{background:#fdeeee}
+  .status .canceltask:disabled{opacity:.55;cursor:default}
   .log{margin-top:18px;display:flex;flex-direction:column;gap:12px}
   .card{
     background:var(--card);
@@ -437,6 +444,7 @@
     <span class="dot"></span>
     <span id="statusText" class="label">شغال…</span>
     <span id="elapsed" class="elapsed">0:00</span>
+    <button id="cancelTask" class="canceltask" type="button">إلغاء المهمة</button>
   </div>
   <div id="slowNote" class="slownote hidden"></div>
   <div id="bootNote" class="bootnote">بجهّز… الصفحة جاهزة، والمكتبات والاستماع بيتظبطوا في الخلفية.</div>
@@ -468,6 +476,7 @@
   var bootNoteEl = document.getElementById('bootNote');
   var statusText = document.getElementById('statusText');
   var elapsedEl = document.getElementById('elapsed');
+  var cancelBtn = document.getElementById('cancelTask');
   var logEl = document.getElementById('log');
   var setupEl = document.getElementById('setup');
   var setupText = document.getElementById('setupText');
@@ -793,9 +802,11 @@
       var t = s.task || '';
       statusText.textContent = 'شغال على: ' + (t.length > 70 ? t.slice(0, 70) + '…' : t);
       elapsedEl.textContent = fmt(s.elapsed);
+      cancelBtn.classList.remove('hidden');
       taskEl.disabled = true;
     } else {
       statusEl.classList.add('hidden');
+      cancelBtn.classList.add('hidden');
       taskEl.disabled = false;
     }
     sendBtn.disabled = !!setupError || running;
@@ -929,6 +940,30 @@
     }).catch(function () {
       batchStartBtn.disabled = false;
       showBatchMsg('مش قادر أوصل للبرنامج. اتأكد إنه لسه شغال.');
+    });
+  });
+
+  cancelBtn.addEventListener('click', function () {
+    cancelBtn.disabled = true;
+    var wasBatch = batchNoteEl && !batchNoteEl.classList.contains('hidden');
+    fetch('/api/cancel', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}'
+    }).then(function (r) {
+      return r.json().then(function (data) { return {ok: r.ok, data: data}; });
+    }).then(function (res) {
+      cancelBtn.disabled = false;
+      if (!res.ok) {
+        toast((res.data && res.data.error) || 'مقدرتش ألغي.');
+        refresh();
+        return;
+      }
+      toast(wasBatch ? 'اتلغت المهمة، والباقي من القائمة ماتنفذش' : 'اتلغت المهمة');
+      refresh();
+    }).catch(function () {
+      cancelBtn.disabled = false;
+      toast('مش قادر أوصل للبرنامج. اتأكد إنه لسه شغال.');
     });
   });
 
