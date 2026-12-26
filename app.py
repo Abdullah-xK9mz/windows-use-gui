@@ -1837,24 +1837,40 @@ import sys
 import tkinter as tk
 
 x, y, seconds = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])
-size = 46
+label = sys.argv[4] if len(sys.argv) > 4 else ""
+dot = 22          # نص قطر النقطة
+pad = 10
+box_w, box_h = 190, 34
+width, height = box_w + pad * 2, dot + box_h + pad * 2
+
 root = tk.Tk()
 root.overrideredirect(True)
 root.attributes("-topmost", True)
 root.attributes("-transparentcolor", "magenta")
-root.attributes("-alpha", 0.95)
-root.geometry("%dx%d+%d+%d" % (size, size, x - size // 2, y - size // 2))
-canvas = tk.Canvas(root, width=size, height=size, bg="magenta", highlightthickness=0)
+root.attributes("-alpha", 0.96)
+# النافذة بتتحط بحيث النقطة تبقى على (x, y) بالظبط
+root.geometry("%dx%d+%d+%d" % (width, height, x - dot // 2 - pad, y - dot // 2 - pad))
+canvas = tk.Canvas(root, width=width, height=height, bg="magenta", highlightthickness=0)
 canvas.pack()
-canvas.create_oval(4, 4, size - 4, size - 4, outline="#1a73e8", width=3)
-canvas.create_oval(size // 2 - 3, size // 2 - 3, size // 2 + 3, size // 2 + 3,
-                   fill="#1a73e8", outline="")
+
+cx, cy = pad + dot // 2, pad + dot // 2
+canvas.create_oval(cx - dot // 2, cy - dot // 2, cx + dot // 2, cy + dot // 2,
+                   outline="#1a73e8", width=2)
+canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3, fill="#1a73e8", outline="")
+if label:
+    box_x, box_y = pad, cy + dot // 2 + 6
+    canvas.create_line(cx, cy + dot // 2, cx, box_y, fill="#1a73e8", width=1)
+    canvas.create_rectangle(box_x, box_y, box_x + box_w, box_y + box_h,
+                            outline="#1a73e8", width=1, fill="white")
+    canvas.create_text(box_x + box_w // 2, box_y + box_h // 2, text=label,
+                       fill="#0b3d91", font=("Segoe UI", 9, "bold"),
+                       width=box_w - 12)
 root.after(int(seconds * 1000), root.destroy)
 root.mainloop()
 '''
 
 
-def _pointer_show(x: int, y: int) -> bool:
+def _pointer_show(x: int, y: int, label: str = "") -> bool:
     """بيرسم دايرة زرقا على (x, y) لمدة قصيرة، في عملية لوحدها.
 
     أي مشكلة هنا مابتوقفش المهمة: بنسجّل ونكمل.
@@ -1863,17 +1879,33 @@ def _pointer_show(x: int, y: int) -> bool:
         return False
     try:
         subprocess.Popen([sys.executable, "-c", POINTER_SOURCE,
-                          str(int(x)), str(int(y)), str(POINTER_SECONDS)],
+                          str(int(x)), str(int(y)), str(POINTER_SECONDS),
+                          (label or "")[:40]],
                          creationflags=CREATE_NO_WINDOW, close_fds=True)
-        log("pointer: shown at %d,%d" % (int(x), int(y)))
+        log("pointer: shown at %d,%d (%s)" % (int(x), int(y), (label or "")[:40]))
         return True
     except Exception as exc:                       # noqa: BLE001
         log("pointer: failed (%s)" % exc)
         return False
 
 
-def _pointer_at_focus() -> bool:
-    """لما مفيش إحداثيات من الأداة: دايرة في نص النافذة اللي في المقدمة."""
+def _pointer_label(command: str) -> str:
+    """لافتة قصيرة جنب النقطة تقول هيعمل إيه."""
+    needs, line = _needs_approval(command)
+    if needs:
+        return line
+    low = (command or "").lower()
+    if low.startswith(("start ", "start\"", "explorer", "start """)):
+        return "هيفتح البرنامج ده"
+    if any(word in low for word in ("type", "sendkeys", "echo")):
+        return "هيكتب هنا"
+    if any(word in low for word in ("click", "press", "tap")):
+        return "هيدوس هنا"
+    return "هيشتغل هنا"
+
+
+def _pointer_at_focus(label: str = "") -> bool:
+    """لما مفيش إحداثيات من الأداة: نقطة في نص النافذة اللي في المقدمة."""
     if not POINTER or os.name != "nt":
         return False
     try:
@@ -1886,7 +1918,7 @@ def _pointer_at_focus() -> bool:
         if not user32.GetWindowRect(window, ctypes.byref(rect)):
             return False
         return _pointer_show((rect.left + rect.right) // 2,
-                             (rect.top + rect.bottom) // 2)
+                             (rect.top + rect.bottom) // 2, label)
     except Exception as exc:                       # noqa: BLE001
         log("pointer: focus failed (%s)" % exc)
         return False
@@ -1977,7 +2009,7 @@ def _run_planned(task: str):
         return None, False, error or "مش قادر أحدد الأمر."
     if _plan_is_blocked(command):
         return "الأمر اللي طلع خطر على الجهاز، فمش هنفذه: %s" % _shorten(command, 160), False, ""
-    _pointer_at_focus()
+    _pointer_at_focus(_pointer_label(command))
     needs, line = _needs_approval(command)
     if needs and not _approval_allowed():
         if not _ask_approval(command, line):
