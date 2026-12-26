@@ -80,6 +80,9 @@ WAKE_MODEL = "hey_jarvis"
 WAKE_PHRASE = "Hey Jarvis"
 WAKE_PACKAGES = ("sounddevice>=0.4.6", "numpy>=1.24", "openwakeword>=0.6.0",
                  "google-genai>=0.3.0")
+# مكتبات صغيرة onnxruntime محتاجها. بننزّلها لوحدها من غير --upgrade، عشان
+# ويل onnxruntime نفسه يتثبت من القرص من غير إنترنت.
+WAKE_DEPS = ("protobuf", "sympy", "coloredlogs", "flatbuffers", "packaging")
 # الاستنى بين محاولات التثبيت (ثواني)، وبعد آخر واحدة كل نص ساعة، من غير حد أقصى.
 WAKE_WAITS = (60, 120, 300, 600, 1200)
 WAKE_WAIT_MAX = 1800
@@ -1206,35 +1209,138 @@ def _wake_wheel_info():
     return None
 
 
+def _wake_meta_path(target):
+    return target.with_name(target.name + ".json")
+
+
+def _wake_read_meta(target) -> dict:
+    """بنتفكر هوية الملف اللي بننزّله (ETag/آخر تعديل) عشان نكمل بأمان بعد أي قفل."""
+    try:
+        with open(_wake_meta_path(target), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _wake_write_meta(target, meta: dict) -> None:
+    try:
+        _write_atomic(_wake_meta_path(target), json.dumps(meta).encode("utf-8"))
+    except Exception:
+        pass
+
+
+def _wake_truncate(target, size: int) -> int:
+    """بتقصّر الملف من الآخر (مش بتمسحه) وبترجع الحجم اللي بقى."""
+    try:
+        with open(target, "r+b") as handle:
+            handle.truncate(size)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    return target.stat().st_size if target.exists() else 0
+
+
+def _wake_lock_acquire(name: str):
+    """قفل على ملف جنب البرنامج، بيتفكّ لوحده لو العملية اتقفلت أو اتقتلت."""
+    path = WAKE_DIR / (name + ".lock")
+    waited = False
+    while True:
+        if _wake_cancel.is_set():
+            return None
+        try:
+            WAKE_DIR.mkdir(parents=True, exist_ok=True)
+            handle = open(str(path), "a+b")
+            try:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except Exception:
+                handle.close()
+                raise
+            if waited:
+                _wake_say("النسخة التانية خلصت، بكمل أنا.")
+            return handle
+        except Exception:
+            if not waited:
+                waited = True
+                _wake_say("فيه نسخة تانية من البرنامج شغالة، هستنى تخلص عشان ما ننزّلش مرتين…")
+            if _wake_cancel.wait(2):
+                return None
+
+
+def _wake_lock_release(handle) -> None:
+    if handle is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        handle.close()
+    except Exception:
+        pass
+
+
 def _wake_download(url: str, target, size: int, label: str) -> str:
-    """بينزّل ملف كبير بالمقاطع: لو النت قطع بيكمل من اللي على القرص."""
+    """بينزّل ملف كبير بالمقاطع. اللي نزل على القرص مبيتضيّعش أبدًا.
+
+    لو النت قطع بنكمل من حجم الملف اللي على القرص (الحجم هو اللي بنحفظ فيه
+    مكاننا، فهو بيعيش بعد قفل البرنامج). ولو السيرفر بعت الملف من أوله بدل
+    الجزء اللي طلبناه، بنعدّي الجزء اللي عندنا ونكمّل الباقي بدل ما نمسح كل
+    حاجة ونبدأ من الصفر.
+    """
     attempt = 0
     while True:
         attempt += 1
+        if _wake_cancel.is_set():
+            return "اتلغى"
         have = target.stat().st_size if target.exists() else 0
         if size and have > size:
-            try:
-                target.unlink()
-            except OSError:
-                pass
-            have = 0
+            have = _wake_truncate(target, size)
         if size and have >= size:
             return ""
+        meta = _wake_read_meta(target)
+        log("wake: %s partial %s bytes=%d size=%d" % (label, target, have, size))
         if have:
             _wake_say("بكمل تنزيل %s من %s من %s…" % (label, _wake_mb(have), _wake_mb(size)))
         else:
             _wake_say("بنزّل %s (%s)…" % (label, _wake_mb(size)))
         _wake_progress(label, have, size)
+        appended = 0
+        left_to_skip = 0
         try:
             headers = {"User-Agent": "windows-use-gui"}
             if have:
                 headers["Range"] = "bytes=%d-" % have
+                validator = meta.get("etag") or meta.get("last_modified")
+                if validator:
+                    headers["If-Range"] = validator
             request = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(request, timeout=60) as response:
                 status = getattr(response, "status", None) or response.getcode()
+                etag = response.headers.get("ETag") or ""
+                last_modified = response.headers.get("Last-Modified") or ""
                 if have and status != 206:
-                    have = 0
-                    _wake_say("السيرفر مبعتش الجزء، فهبدأ التنزيل من الأول.")
+                    left_to_skip = have
+                    _wake_say("السيرفر بعت الملف من أوله، هعدّي اللي عندي وأكمّل من غير ما أبدأ من الأول.")
+                if etag or last_modified:
+                    _wake_write_meta(target, {"etag": etag, "last_modified": last_modified,
+                                              "url": url, "size": size})
                 with open(target, "ab" if have else "wb") as handle:
                     done = have
                     next_log = done + 5 * 1024 * 1024
@@ -1242,17 +1348,35 @@ def _wake_download(url: str, target, size: int, label: str) -> str:
                         chunk = response.read(WAKE_CHUNK)
                         if not chunk:
                             break
+                        if left_to_skip:
+                            drop = min(len(chunk), left_to_skip)
+                            left_to_skip -= drop
+                            chunk = chunk[drop:]
+                            if not chunk:
+                                continue
                         handle.write(chunk)
+                        appended += len(chunk)
                         done += len(chunk)
                         _wake_progress(label, done, size)
                         if done >= next_log:
                             next_log = done + 5 * 1024 * 1024
                             log("wake: %s %s من %s" % (label, _wake_mb(done), _wake_mb(size)))
+                    handle.flush()
+                    try:
+                        os.fsync(handle.fileno())
+                    except OSError:
+                        pass
         except Exception as exc:
             _wake_say("التنزيل وقف (%s)." % type(exc).__name__)
         have = target.stat().st_size if target.exists() else 0
         if size and have >= size:
             return ""
+        if left_to_skip:
+            # السيرفر بعت ملف أقصر من اللي عندنا: يعني الملف نفسه اتغيّر،
+            # فده الحالة الوحيدة اللي بنبدأ فيها من الأول.
+            _wake_say("ملف onnxruntime اتغيّر على السيرفر، هنزّله من الأول.")
+            have = _wake_truncate(target, 0)
+            _wake_write_meta(target, {})
         wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
         _wake_say("هستنى %d دقيقة وأكمل من نفس المكان." % max(1, wait // 60))
         if _wake_cancel.wait(wait):
@@ -1290,10 +1414,8 @@ def _wake_wheel_file():
                     digest.update(block)
             if digest.hexdigest().lower() != info["sha256"].lower():
                 _wake_say("الملف مش مطابق للأصل، هنزّله تاني.")
-                try:
-                    target.unlink()
-                except OSError:
-                    pass
+                _wake_truncate(target, 0)
+                _wake_write_meta(target, {})
                 continue
         _wake_clear_progress()
         return str(target), ""
@@ -1367,14 +1489,11 @@ def _wake_pip_line(line: str, downloading: str) -> str:
     return downloading
 
 
-def _wake_pip_once(python, wheel: str = ""):
-    """محاولة تثبيت واحدة، وبنعرض سطور pip وهي نازلة. بترجع (الكود، آخر الكلام)."""
-    command = python + ["-u", "-m", "pip", "install", "--upgrade",
+def _wake_pip_stream(python, pip_args):
+    """بيشغّل pip وينقل سطوره للكارت. بترجع (الكود، آخر الكلام)."""
+    command = python + ["-u", "-m", "pip", "install",
                         "--progress-bar", "off",
-                        "--timeout", "120", "--retries", "10"]
-    if wheel:
-        command.append(wheel)      # الملف اللي نزلناه، مش تنزيل تاني
-    command += list(WAKE_PACKAGES)
+                        "--timeout", "120", "--retries", "10"] + list(pip_args)
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     try:
@@ -1407,8 +1526,35 @@ def _wake_pip_once(python, wheel: str = ""):
     return code, "\n".join(tail[-20:])
 
 
+def _wake_pip_once(python, wheel: str = ""):
+    """محاولة تثبيت واحدة. الويل اللي نزّلناه بيتثبت من القرص من غير إنترنت،
+    وبعد كده المكتبات الصغيرة بس اللي بتيجي من النت."""
+    if wheel:
+        code, blob = _wake_pip_stream(python, ["--no-index", "--no-deps", wheel])
+        if code != 0:
+            return code, blob
+    code, blob = _wake_pip_stream(python, ["--upgrade"] + list(WAKE_PACKAGES))
+    if code != 0:
+        return code, blob
+    return _wake_pip_stream(python, list(WAKE_DEPS))
+
+
 def _wake_install(python) -> str:
-    """بتنزّل onnxruntime بمقاطع، وبعدين تثبت كل المكتبات. من غير حد أقصى."""
+    """بتنزّل onnxruntime بمقاطع، وبعدين تثبت كل المكتبات. من غير حد أقصى.
+
+    القفل بيمنع نسختين من البرنامج (زي وقت "تحديث") إنهم ينزّلوا نفس الملف
+    في نفس الوقت، وده اللي كان بيخرّب الملف ويرجّع التنزيل من الأول.
+    """
+    lock = _wake_lock_acquire("wake-install")
+    if lock is None:
+        return ""
+    try:
+        return _wake_install_locked(python)
+    finally:
+        _wake_lock_release(lock)
+
+
+def _wake_install_locked(python) -> str:
     wheel, problem = _wake_wheel_file()
     if problem:
         return "" if problem == "اتلغى" else problem
