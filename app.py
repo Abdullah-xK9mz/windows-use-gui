@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import webbrowser
@@ -522,6 +523,19 @@ _state = {
 }
 
 
+# كل قطعة من ويندوز بتتظبط في البرنامج بتسجل نتيجتها هنا، والتقرير بيقراها.
+# وكل سطر فيه فشل بيتخزن بآخر ٢٠ خطأ عشان التقرير يبعته بالتفاصيل.
+_diag = {}
+_diag_errors = []
+
+
+def _diag_set(name: str, ok: bool, why: str = "") -> None:
+    _diag[name] = {"ok": bool(ok), "why": (why or "")[:300],
+                   "at": time.strftime("%H:%M:%S")}
+    log("diag: %s %s%s" % (name, "ok" if ok else "failed",
+                           (" - " + why) if why else ""))
+
+
 def log(message: str) -> None:
     """سطر في wug.log، لأن البرنامج بيشتغل من غير نافذة أوامر."""
     line = "%s  %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message)
@@ -530,6 +544,18 @@ def log(message: str) -> None:
             fh.write(line)
     except OSError:
         pass
+    low = message.lower()
+    if not message.startswith("diag: ") and any(
+            word in low for word in ("failed", "error", "exception", "traceback")):
+        trace = ""
+        try:
+            if sys.exc_info()[0] is not None:
+                trace = traceback.format_exc()
+        except Exception:
+            trace = ""
+        _diag_errors.append({"at": time.strftime("%H:%M:%S"),
+                             "message": message[:500], "trace": trace[-3000:]})
+        del _diag_errors[:-20]
 
 
 def _read_key_file() -> str:
@@ -1883,6 +1909,7 @@ def _pill_run() -> None:
         import tkinter.font as tkfont
     except Exception as exc:                       # noqa: BLE001
         log("pill: tkinter missing (%s)" % exc)
+        _diag_set("pill", False, "tkinter ناقص (%s)" % exc)
         return
     try:
         width, height = 236, 144
@@ -1994,10 +2021,12 @@ def _pill_run() -> None:
         _pill["root"] = root
         _pill["ready"] = True
         log("pill: shown")
+        _diag_set("pill", True)
         root.after(125, tick)
         root.mainloop()
     except Exception as exc:                       # noqa: BLE001
         log("pill: failed (%s)" % exc)
+        _diag_set("pill", False, str(exc))
     finally:
         _pill["ready"] = False
         _pill["root"] = None
@@ -2166,12 +2195,14 @@ def _tray_run() -> None:
         klass.lpszClassName = "WindowsUseTray"
         if not user32.RegisterClassW(ctypes.byref(klass)):
             log("tray: RegisterClass failed (%s)" % ctypes.get_last_error())
+            _diag_set("tray", False, "RegisterClass فشل")
             return
         HWND_MESSAGE = wintypes.HWND(-3)
         hwnd = user32.CreateWindowExW(0, "WindowsUseTray", "windows-use", 0, 0, 0, 0, 0,
                                       HWND_MESSAGE, None, hinst, None)
         if not hwnd:
             log("tray: CreateWindowEx failed (%s)" % ctypes.get_last_error())
+            _diag_set("tray", False, "CreateWindowEx فشل")
             return
         _tray["hwnd"] = hwnd
 
@@ -2185,9 +2216,11 @@ def _tray_run() -> None:
         data.szTip = "windows-use - افتح أو اقفل"
         if not shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(data)):
             log("tray: Shell_NotifyIcon failed")
+            _diag_set("tray", False, "Shell_NotifyIcon فشل")
             return
         _tray["ready"] = True
         log("tray: icon shown")
+        _diag_set("tray", True)
 
         message = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
@@ -2196,6 +2229,7 @@ def _tray_run() -> None:
         _tray["ready"] = False
     except Exception as exc:                       # noqa: BLE001
         log("tray: failed (%s)" % exc)
+        _diag_set("tray", False, str(exc))
 
 
 def _tray_start() -> None:
@@ -2291,9 +2325,11 @@ def _pointer_show(x: int, y: int, label: str = "") -> bool:
                           (label or "")[:40]],
                          creationflags=CREATE_NO_WINDOW, close_fds=True)
         log("pointer: shown at %d,%d (%s)" % (int(x), int(y), (label or "")[:40]))
+        _diag_set("pointer", True)
         return True
     except Exception as exc:                       # noqa: BLE001
         log("pointer: failed (%s)" % exc)
+        _diag_set("pointer", False, str(exc))
         return False
 
 
@@ -2529,6 +2565,7 @@ def _awake_on() -> None:
     if os.name != "nt" or _awake_flag.is_set():
         return
     _awake_flag.set()
+    _diag_set("awake", True)
     thread = _awake_thread.get("t")
     if thread is None or not thread.is_alive():
         thread = threading.Thread(target=_awake_worker, daemon=True, name="keep-awake")
@@ -4522,6 +4559,29 @@ def _startup_set(open_it: bool) -> bool:
     return _startup_get()
 
 
+def _startup_refresh() -> None:
+    """لو المستخدم نقل مجلد البرنامج، القيمة القديمة في الريجستري بتبقى بتشاور
+    على ملف مش موجود. بنكتب المسار الصح كل مرة البرنامج يقوم."""
+    if os.name != "nt" or not _startup_get():
+        _diag_set("startup", False, "مش متسجل" if os.name == "nt" else "ويندوز بس")
+        return
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY, 0,
+                            winreg.KEY_READ) as key:
+            old, _ = winreg.QueryValueEx(key, STARTUP_NAME)
+    except Exception as exc:                       # noqa: BLE001
+        _diag_set("startup", False, "قراءة الريجستري فشلت (%s)" % type(exc).__name__)
+        return
+    wanted = _startup_command()
+    if (old or "").strip() != wanted:
+        log("startup: path changed, rewriting (%s -> %s)" % (old, wanted))
+        _startup_set(True)
+    ok = _startup_get() and APP_FILE.exists()
+    _diag_set("startup", bool(ok), "" if ok else "المسار أو الملف مش موجود: %s" % wanted)
+
+
 def _startup_first_run() -> None:
     """أول مرة: بنشغّله مع الويندوز لوحده، من غير ما نسأل."""
     with _lock:
@@ -4575,13 +4635,46 @@ def _esc_hotkey() -> None:
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
-        if not user32.RegisterHotKey(None, 1, 0, 0x1B):   # 0x1B = Esc
-            log("esc hotkey: already taken")
-        if not user32.RegisterHotKey(None, 2, 0x0002 | 0x0004, 0x20):
-            # 0x0002 = Ctrl، 0x0004 = Shift، 0x20 = Space
-            log("session hotkey: already taken (Ctrl+Shift+Space)")
-        else:
+        kernel32 = ctypes.windll.kernel32
+        session_ok = bool(user32.RegisterHotKey(None, 2, 0x0002 | 0x0004, 0x20))
+        # 0x0002 = Ctrl، 0x0004 = Shift، 0x20 = Space
+        if session_ok:
             log("session hotkey: Ctrl+Shift+Space registered")
+        else:
+            log("session hotkey: already taken (Ctrl+Shift+Space)")
+            _diag_set("hotkey", False, "Ctrl+Shift+Space محجوز لبرنامج تاني")
+        # Esc: بنسمعه من هوك على الكيبورد، مش RegisterHotKey. الـRegisterHotKey
+        # بياكل المفتاح من كل البرامج التانية (Esc كان بيقف في كل حاجة).
+        class KBDLLHOOKSTRUCT(ctypes.Structure):
+            _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ctypes.c_size_t)]
+
+        HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int,
+                                      wintypes.WPARAM, wintypes.LPARAM)
+
+        def on_key(code, wparam, lparam):
+            try:
+                if code >= 0 and wparam in (0x0100, 0x0104):     # key down
+                    info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                    if info.vkCode == 0x1B:                       # Esc
+                        now = time.time()
+                        twice = (now - _double_esc["last"]) <= DOUBLE_ESC_SECONDS
+                        _double_esc["last"] = now
+                        target = panic if twice else cancel_task
+                        threading.Thread(target=target, daemon=True).start()
+            except Exception as exc:                              # noqa: BLE001
+                log("esc hook failed: %s" % exc)
+            return user32.CallNextHookEx(None, code, wparam, lparam)
+
+        hook_proc = HOOKPROC(on_key)          # لازم يفضل محتفظ بيه
+        hook = user32.SetWindowsHookExW(13, hook_proc, kernel32.GetModuleHandleW(None), 0)
+        if hook:
+            log("esc hook: watching Esc without blocking it")
+            _diag_set("hotkey", session_ok, "" if session_ok else "Esc شغال بس الهوت كي محجوز")
+        else:
+            log("esc hook failed (%s)" % ctypes.get_last_error())
+            _diag_set("hotkey", False, "Esc مش متسجل (فشل الهوك)")
         message = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) != 0:
             if message.message != 0x0312:                 # WM_HOTKEY
@@ -4589,15 +4682,6 @@ def _esc_hotkey() -> None:
             if message.wParam == 2:
                 log("session hotkey pressed")
                 toggle_session()
-            else:
-                now = time.time()
-                twice = (now - _double_esc["last"]) <= DOUBLE_ESC_SECONDS
-                _double_esc["last"] = now
-                if twice:
-                    panic()
-                else:
-                    log("esc hotkey pressed")
-                    cancel_task()
     except Exception as exc:                              # noqa: BLE001
         log("esc hotkey failed: %s" % exc)
 
@@ -4627,6 +4711,178 @@ def _launch_new_instance() -> None:
         log("restart failed: %s" % exc)
         return
     log("restarted with the new version")
+
+
+# ------------------------------------------------ تقرير للجهاز
+# زرار "تقرير" بيكتب ملف واحد جنب app.py فيه كل اللي محتاجينه عشان نعرف
+# ليه حاجة مش شغالة على جهازه: البايثون، المكتبات، كل قطعة ويندوز اشتغلت
+# ولا لأ وليه، مسارات الصوت، آخر ٢٠٠ سطر من اللوج، وآخر ٢٠ خطأ بتفاصيلهم.
+# مفيش أي مفتاح ولا اسم مستخدم كامل جوه الملف.
+REPORT_FILE = BASE_DIR / "تقرير.txt"
+DIAG_NAMES = (
+    ("lock", "نسخة واحدة"),
+    ("startup", "التشغيل مع الويندوز"),
+    ("hotkey", "الهوت كي وEsc"),
+    ("pill", "الشريط العائم"),
+    ("tray", "أيقونة جنب الساعة"),
+    ("pointer", "المؤشر الأزرق"),
+    ("awake", "منع النوم"),
+)
+DIAG_PACKAGES = ("google-genai", "vosk", "sounddevice", "windows-use",
+                 "comtypes", "pywin32", "pyautogui")
+
+
+def _diag_clean(text: str) -> str:
+    """بتشيل أي مفتاح واسم المستخدم الكامل من نص التقرير."""
+    out = text or ""
+    try:
+        for key in _read_keys():
+            key = (key or "").strip()
+            if len(key) >= 12:
+                out = out.replace(key, "[مفتاح]")
+    except Exception:
+        pass
+    out = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "[مفتاح]", out)
+    for name, value in (("USERPROFILE", os.environ.get("USERPROFILE")),
+                        ("HOMEPATH", os.environ.get("HOMEPATH")),
+                        ("APPDATA", os.environ.get("APPDATA"))):
+        if value and len(value) > 6:
+            out = out.replace(value, "%%%s%%" % name)
+    try:
+        import getpass
+
+        user = getpass.getuser()
+        if user and len(user) > 2:
+            out = out.replace(user, "المستخدم")
+    except Exception:
+        pass
+    return out
+
+
+def _diag_packages() -> str:
+    lines = []
+    try:
+        from importlib import metadata
+    except Exception:
+        return "مش قادر أقرا نسخ المكتبات."
+    for name in DIAG_PACKAGES:
+        try:
+            lines.append("- %s %s" % (name, metadata.version(name)))
+        except Exception:
+            lines.append("- %s (مش متثبت)" % name)
+    return "\n".join(lines)
+
+
+def _diag_models() -> str:
+    lines = []
+    for label, folder in (("موديل التنبيه (إنجليزي)", None),
+                          ("موديل العربي", ARABIC_DIRS[0] if ARABIC_DIRS else None)):
+        if folder is None:
+            missing = [f for f in WAKE_MODEL_FILES
+                       if not (WAKE_MODELS_DIR / f).exists()]
+            lines.append("- %s: %s" % (label, "ناقص: " + ", ".join(missing)
+                                       if missing else "موجود"))
+            continue
+        path = WAKE_MODELS_DIR / folder
+        lines.append("- %s: %s (%s)" % (label, path,
+                                        "موجود" if path.is_dir() else "ناقص"))
+    lines.append("- مجلد الموديلات: %s (%s)" % (
+        WAKE_MODELS_DIR, "موجود" if WAKE_MODELS_DIR.exists() else "مش موجود"))
+    lines.append("- ملف اختيار البايثون: %s" % (WAKE_DIR / "wake_python.txt"))
+    return "\n".join(lines)
+
+
+def _diag_text() -> str:
+    """نص التقرير كامل."""
+    good, bad = [], []
+    for key, label in DIAG_NAMES:
+        info = _diag.get(key)
+        if info is None:
+            bad.append("%s (لسه ماجربش)" % label)
+        elif info["ok"]:
+            good.append(label)
+        else:
+            bad.append("%s (%s)" % (label, info["why"] or "فشل"))
+    lines = []
+    lines.append("تقرير windows-use")
+    lines.append("=" * 40)
+    lines.append("الوقت: %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
+    lines.append("")
+    lines.append("اللي شغال: %s" % ("، ".join(good) if good else "مفيش"))
+    lines.append("اللي مش شغال: %s" % ("، ".join(bad) if bad else "مفيش، كله شغال"))
+    lines.append("")
+    lines.append("الجهاز والبايثون")
+    lines.append("- ويندوز: %s" % platform_label())
+    lines.append("- البايثون الشغال: %s" % sys.version.replace("\n", " "))
+    lines.append("- مساره: %s" % sys.executable)
+    lines.append("- بايثون الصوت: %s" % _pythonw())
+    lines.append("- مجلد البرنامج: %s" % BASE_DIR)
+    lines.append("- البورت: %s" % _server_port["port"])
+    lines.append("- الصفحة مفتوحة: %s" % ("أيوه" if time.time() - _page_seen["at"] <= 15
+                                          else "لأ (آخر مرة من %d ثانية)"
+                                          % (time.time() - _page_seen["at"])))
+    lines.append("- ملف المفتاح: %s" % ("موجود" if _read_keys() else "مش موجود"))
+    lines.append("")
+    lines.append("المكتبات")
+    lines.append(_diag_packages())
+    lines.append("")
+    lines.append("قطع ويندوز")
+    for key, label in DIAG_NAMES:
+        info = _diag.get(key)
+        if info is None:
+            lines.append("- %s: لسه ماجربش" % label)
+        else:
+            lines.append("- %s: %s%s (آخر محاولة %s)" % (
+                label, "شغال" if info["ok"] else "مش شغال",
+                "" if info["ok"] else " - " + (info["why"] or "من غير سبب"),
+                info["at"]))
+    lines.append("- التشغيل مع الويندوز: %s" % (
+        "مسجل: " + _startup_command() if _startup_get() else "مش مسجل"))
+    lines.append("")
+    lines.append("الصوت والتنبيه")
+    lines.append(_diag_models())
+    lines.append("")
+    lines.append("آخر ٢٠ خطأ")
+    if not _diag_errors:
+        lines.append("مفيش أخطاء متسجلة.")
+    for item in _diag_errors:
+        lines.append("[%s] %s" % (item["at"], item["message"]))
+        if item["trace"]:
+            lines.append(item["trace"].rstrip())
+    lines.append("")
+    lines.append("آخر ٢٠٠ سطر من wug.log")
+    lines.append(_log_tail(200))
+    return _diag_clean("\n".join(lines)) + "\n"
+
+
+def platform_label() -> str:
+    try:
+        import platform
+
+        return "%s %s" % (platform.system(), platform.release())
+    except Exception:
+        return "؟"
+
+
+def _log_tail(count: int = 200) -> str:
+    """آخر عدد أسطر من wug.log من غير ما نقرا الملف كله."""
+    try:
+        with open(LOG_FILE, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 200000))
+            blob = fh.read().decode("utf-8", "replace")
+    except OSError as exc:
+        return "مش قادر أقرا wug.log (%s)" % type(exc).__name__
+    return "\n".join(blob.splitlines()[-count:])
+
+
+def _diag_write():
+    """بتكتب التقرير وترجع مساره."""
+    text = _diag_text()
+    REPORT_FILE.write_text(text, encoding="utf-8")
+    log("report: written to %s (%d bytes)" % (REPORT_FILE, len(text.encode("utf-8"))))
+    return REPORT_FILE
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -4881,6 +5137,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"status": "updated", "files": message.split(",")})
             threading.Thread(target=_request_restart, args=(self.server,), daemon=True).start()
             return
+        elif path == "/api/report":
+            try:
+                target = _diag_write()
+                self._json(200, {"ok": True, "path": str(target)})
+            except Exception as exc:               # noqa: BLE001
+                log("report: failed (%s)" % exc)
+                self._json(200, {"ok": False, "error": "مقدرتش أكتب التقرير."})
+            return
+        elif path == "/api/openfolder":
+            try:
+                if os.name == "nt":
+                    os.startfile(str(BASE_DIR))
+                self._json(200, {"ok": True})
+            except Exception:                      # noqa: BLE001
+                self._json(200, {"ok": False})
+            return
         elif path == "/api/uninstall":
             _startup_set(False)
             self._json(200, {"ok": True})
@@ -4955,10 +5227,13 @@ def main() -> int:
     # قفل واحد: نسختين من البرنامج مش بيشتغلوا في نفس الوقت
     instance_lock = _instance_lock()
     if instance_lock is None:
+        _diag_set("lock", False, "نسخة تانية شغالة")
         log("another copy is already running")
         print("windows-use GUI is already running.")
         return 0
 
+    _diag_set("lock", True)
+    _startup_refresh()
     server = None
     port = wanted_port
     # البورت المطلوب الأول، وبعد ما القديمة تقفل بنعيد المحاولة شوية قبل ما

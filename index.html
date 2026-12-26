@@ -410,6 +410,8 @@
     padding:8px 10px;max-height:220px;overflow:auto;
   }
   .footlink{display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center}
+  .reportpath{font-size:12px;color:var(--muted);margin-top:6px;word-break:break-all}
+  .reportpath a{color:var(--accent);margin-inline-start:6px}
   .footlink .startup{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer}
   .footlink .uninstall{color:#7a2018}
   .footlink{margin-top:26px;text-align:center}
@@ -566,7 +568,9 @@
     <label class="startup"><input type="checkbox" id="startupOn"> شغّل مع الويندوز</label>
     <button id="quitApp" type="button">إيقاف البرنامج</button>
     <button id="uninstallApp" class="uninstall" type="button">إيقاف نهائي</button>
+    <button id="reportBtn" type="button" title="ملف فيه كل حاجة عن البرنامج على جهازك">تقرير</button>
   </div>
+  <div id="reportPath" class="reportpath hidden"></div>
 </div>
 <div id="toast"></div>
 
@@ -1180,6 +1184,45 @@
       }).catch(function () {}).then(function () {
         toast(startupOnEl.checked ? 'هيشتغل مع الويندوز' : 'مش هيشتغل مع الويندوز');
         refresh();
+      });
+    });
+  }
+
+  var reportBtn = document.getElementById('reportBtn');
+  var reportPathEl = document.getElementById('reportPath');
+  if (reportBtn) {
+    reportBtn.addEventListener('click', function () {
+      reportBtn.disabled = true;
+      fetch('/api/report', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}'
+      }).then(function (r) { return r.json(); }).then(function (data) {
+        reportBtn.disabled = false;
+        if (!data || !data.ok) {
+          toast((data && data.error) || 'مقدرتش أكتب التقرير.');
+          return;
+        }
+        if (reportPathEl) {
+          reportPathEl.classList.remove('hidden');
+          reportPathEl.textContent = 'التقرير اتحفظ في: ' + data.path + ' ';
+          var link = document.createElement('a');
+          link.href = '#';
+          link.textContent = 'افتح الفولدر';
+          link.addEventListener('click', function (event) {
+            event.preventDefault();
+            fetch('/api/openfolder', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: '{}'
+            }).catch(function () {});
+          });
+          reportPathEl.appendChild(link);
+        }
+        toast('التقرير جاهز، ابعته زي ما هو.');
+      }).catch(function () {
+        reportBtn.disabled = false;
+        toast('مقدرتش أكتب التقرير.');
       });
     });
   }
