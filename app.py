@@ -48,6 +48,11 @@ CLI_FIRST_INSTRUCTIONS = [
     "Use winget for installing, updating and uninstalling software; if you do not know the package id, run `winget search <name>` first and use the exact id.",
     "Use PowerShell for file, process and system steps that a command handles faster than the GUI.",
     "Click through the interface only when no command does the job, or when the command fails.",
+    "Opening a website means actually opening it in the default browser: run "
+    "`Start-Process '<url>'` (PowerShell) or `start '' <url>`. Never type a URL into whatever "
+    "window happens to be focused, and never report a site as opened because the link was typed.",
+    "After opening a site, check that a browser window really appeared. If none did, say plainly "
+    "that it did not open instead of reporting success.",
 ]
 NO_THINKING = (None, None)
 THINKING = (None, -1)
@@ -1017,7 +1022,247 @@ def _rotate(task: str, mode: str, model: str, thinking=NO_THINKING):
     return "", last_error, "", same_project
 
 
+# ------------------------------------------------ أوامر سريعة (من غير موديل خالص)
+# الأوامر اللي تحت بتتنفذ في البرنامج نفسه في أقل من ثانية: مفيش نداء للموديل،
+# ومفيش لوب، ومفيش سكرين شوت. أي كلام مش موجود هنا بيكمل للموديل زي الأول.
+#
+# عايز تضيف موقع أو برنامج؟ زوّد سطر في FAST_SITES أو FAST_APPS بنفس الشكل:
+#   ("الاسم اللي بتقوله", "الاسم اللي هيظهر في الرد", "الموقع أو أمر التشغيل")
+# والاسم بيتطابق حتى لو فيه "ال" أو اختلاف في الهمزة والتاء المربوطة.
+FAST_SITES = (
+    ("تيك توك", "تيك توك", "https://www.tiktok.com/"),
+    ("تيكتوك", "تيك توك", "https://www.tiktok.com/"),
+    ("يوتيوب", "يوتيوب", "https://www.youtube.com/"),
+    ("يوتيوب", "يوتيوب", "https://www.youtube.com/"),
+    ("جوجل", "جوجل", "https://www.google.com/"),
+    ("فيسبوك", "فيسبوك", "https://www.facebook.com/"),
+    ("انستجرام", "إنستجرام", "https://www.instagram.com/"),
+    ("انستقرام", "إنستجرام", "https://www.instagram.com/"),
+    ("واتساب", "واتساب ويب", "https://web.whatsapp.com/"),
+    ("تويتر", "تويتر", "https://x.com/"),
+    ("جيميل", "جيميل", "https://mail.google.com/"),
+    ("خرايط", "جوجل ماب", "https://maps.google.com/"),
+    ("ماب", "جوجل ماب", "https://maps.google.com/"),
+    ("جيت هاب", "جيت هاب", "https://github.com/"),
+    ("جيمناي", "جيمناي", "https://gemini.google.com/"),
+    ("شات جي بي تي", "شات جي بي تي", "https://chat.openai.com/"),
+)
+FAST_APPS = (
+    ("نوت باد", "المفكرة", "notepad", "notepad.exe"),
+    ("المفكره", "المفكرة", "notepad", "notepad.exe"),
+    ("الاله الحاسبه", "الآلة الحاسبة", "calc", "CalculatorApp.exe"),
+    ("الحاسبه", "الآلة الحاسبة", "calc", "CalculatorApp.exe"),
+    ("الرسام", "الرسام", "mspaint", "mspaint.exe"),
+    ("مستكشف الملفات", "مستكشف الملفات", "explorer", "explorer.exe"),
+    ("الملفات", "مستكشف الملفات", "explorer", "explorer.exe"),
+    ("الاعدادات", "الإعدادات", "ms-settings:", ""),
+    ("تاسك مانجر", "التاسك مانجر", "taskmgr", "Taskmgr.exe"),
+    ("الطرفيه", "الطرفية", "cmd", "cmd.exe"),
+    ("موجه الاوامر", "الطرفية", "cmd", "cmd.exe"),
+)
+# أسماء النوافذ اللي المتصفحات بتستخدمها، عشان نتأكد إن المتصفح فتح فعلًا.
+FAST_BROWSER_CLASSES = ("Chrome_WidgetWin_1", "MozillaWindowClass", "ApplicationFrameWindow")
+
+
+def _fast_norm(text: str) -> str:
+    """توحيد بسيط للعربي: همزات وتاء مربوطة وياء، وشيل التشكيل."""
+    text = (text or "").strip().lower()
+    for old, new in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي"),
+                     ("ـ", ""), ("\u064b", ""), ("\u064c", ""), ("\u064d", ""),
+                     ("\u064e", ""), ("\u064f", ""), ("\u0650", ""), ("\u0651", ""),
+                     ("\u0652", "")):
+        text = text.replace(old, new)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _fast_browser_windows() -> int:
+    """عدد نوافذ المتصفح المفتوحة دلوقتي (صفر لو مش عارفين أو مش ويندوز)."""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        found = [0]
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+        def visit(hwnd, _param):
+            if user32.IsWindowVisible(hwnd):
+                buffer = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, buffer, 256)
+                if buffer.value in FAST_BROWSER_CLASSES:
+                    found[0] += 1
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(visit), 0)
+        return found[0]
+    except Exception:
+        return 0
+
+
+def _fast_open_site(url: str, name: str) -> str:
+    """بتفتح الموقع في المتصفح الافتراضي، وبتتأكد إن نافذة متصفح ظهرت فعلًا."""
+    before = _fast_browser_windows()
+    try:
+        if os.name == "nt":
+            os.startfile(url)                       # بيفتح المتصفح الافتراضي
+        else:
+            return "فتح المواقع بيشتغل على ويندوز بس."
+    except Exception as exc:
+        return "مقدرتش أفتح المتصفح (%s)." % type(exc).__name__
+    deadline = time.time() + 4.0
+    while time.time() < deadline:
+        if _fast_browser_windows() > before:
+            return "فتحت %s في المتصفح." % name
+        time.sleep(0.2)
+    if _fast_browser_windows() > 0:
+        return "فتحت %s في المتصفح اللي مفتوح." % name
+    return "طلبت فتح %s، بس مفيش نافذة متصفح ظهرت. جرّب تفتح المتصفح بنفسك مرة." % name
+
+
+def _fast_open_app(target: str, name: str) -> str:
+    """بتشغّل برنامج."""
+    try:
+        if os.name == "nt":
+            os.startfile(target)
+        else:
+            return "تشغيل البرامج بيشتغل على ويندوز بس."
+        return "فتحت %s." % name
+    except Exception as exc:
+        return "مقدرتش أفتح %s (%s)." % (name, type(exc).__name__)
+
+
+def _fast_close_app(process: str, name: str) -> str:
+    """بتقفل برنامج مفتوح."""
+    if os.name != "nt" or not process:
+        return "قفل البرامج بيشتغل على ويندوز بس."
+    try:
+        result = subprocess.run(["taskkill", "/IM", process, "/F"],
+                                capture_output=True, timeout=15,
+                                creationflags=CREATE_NO_WINDOW)
+    except Exception as exc:
+        return "مقدرتش أقفل %s (%s)." % (name, type(exc).__name__)
+    if result.returncode == 0:
+        return "قفلت %s." % name
+    return "%s مش شغال أصلاً." % name
+
+
+FAST_VOLUME_KEYS = {"up": 0xAF, "down": 0xAE, "mute": 0xAD}
+
+
+def _fast_volume(which: str, steps: int = 1) -> str:
+    """بتظبط الصوت بمفاتيح الصوت بتاعت ويندوز نفسها."""
+    if os.name != "nt":
+        return "الصوت بيشتغل على ويندوز بس."
+    try:
+        import ctypes
+
+        code = FAST_VOLUME_KEYS[which]
+        for _ in range(max(1, steps)):
+            ctypes.windll.user32.keybd_event(code, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(code, 0, 2, 0)
+    except Exception as exc:
+        return "مقدرتش أظبط الصوت (%s)." % type(exc).__name__
+    return {"up": "عليت الصوت.", "down": "وطيت الصوت.",
+            "mute": "كتمت الصوت."}.get(which, "ظبطت الصوت.")
+
+
+def _fast_find(table, text: str):
+    """بترجع أول سطر في الجدول اسمه موجود في الكلام."""
+    for row in table:
+        if _fast_norm(row[0]) and _fast_norm(row[0]) in text:
+            return row
+    return None
+
+
+def _fast_command(text: str):
+    """بترجع رد جاهز لو الأمر من الأوامر المعروفة، أو None لو لازم الموديل.
+
+    الأنواع اللي بتتعرف هنا: فتح موقع، فتح برنامج، قفل برنامج، والصوت.
+    """
+    norm = _fast_norm(text)
+    if not norm:
+        return None
+
+    # 1) الصوت: ارفع/وطّي/اكتم
+    if "صوت" in norm or any(word in norm for word in ("اكتم", "mute")):
+        if any(word in norm for word in ("اكتم", "كتم", "mute")):
+            return _fast_volume("mute")
+        if any(word in norm for word in ("ارفع", "علي", "زود", "كبر")):
+            return _fast_volume("up", 10)
+        if any(word in norm for word in ("وطي", "قلل", "نزل", "صغر")):
+            return _fast_volume("down", 10)
+        if norm in ("الصوت", "صوت", "رجع الصوت", "رجع الصوت"):
+            return _fast_volume("up", 2)
+
+    # 2) قفل برنامج
+    if any(word in norm for word in ("اقفل", "قفل", "سكر")):
+        row = _fast_find(FAST_APPS, norm)
+        if row:
+            return _fast_close_app(row[3], row[1])
+
+    # 3) فتح موقع أو برنامج
+    if "افتح" in norm or "فتح" in norm or "شغل" in norm:
+        row = _fast_find(FAST_SITES, norm)
+        if row:
+            return _fast_open_site(row[2], row[1])
+        row = _fast_find(FAST_APPS, norm)
+        if row:
+            return _fast_open_app(row[2], row[1])
+        # رابط مكتوب صريح: افتح example.com
+        link = re.search(r"((?:https?://)?[a-z0-9-]+\.[a-z]{2,}(?:/[^\s]*)?)", norm)
+        if link and "." in link.group(1):
+            url = link.group(1)
+            if not url.startswith("http"):
+                url = "https://" + url
+            return _fast_open_site(url, link.group(1))
+
+    return None
+
+
+def _finish_run(answer: str, error: str, detail: str) -> None:
+    """بتقفل المهمة: بتسجّل النتيجة والوقت وتحدّث الصفحة."""
+    finished_at = time.time()
+    log("task finished: status=%s error=%s in %d ms"
+        % ("error" if error else "done", (error or "")[:200],
+           max(0.0, finished_at - (_state.get("started_at") or finished_at)) * 1000.0))
+    with _lock:
+        global _run_seq
+        _run_seq += 1
+        started_at = _state.get("started_at") or finished_at
+        _state["status"] = "error" if error else "done"
+        _state["answer"] = answer
+        _state["error"] = error
+        _state["detail"] = detail
+        _state["finished_at"] = finished_at
+        _state["run_id"] = _run_seq
+        _state["task_ms"] = int(max(0.0, finished_at - started_at) * 1000.0)
+        runs = _state.setdefault("runs", [])
+        runs.append({
+            "id": _run_seq,
+            "task": _state.get("task") or "",
+            "answer": answer,
+            "error": error,
+            "detail": detail,
+            "elapsed": int(finished_at - started_at),
+        })
+        del runs[:-MAX_RUNS]
+
+
 def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
+    """بتنفّذ المهمة: الأوامر المعروفة بتتنفذ على طول، والباقي بيروح للموديل."""
+    fast_answer = _fast_command(task)
+    if fast_answer is not None:
+        log("fast path: %r -> %s" % (task[:80], fast_answer[:120]))
+        _finish_run(fast_answer, "", "")
+        return
+    answer, error, detail = _run_model_task(task, mode, model, thinking)
+    _finish_run(answer, error, detail)
+
+
+def _run_model_task(task: str, mode: str, model: str, thinking=NO_THINKING):
+    """الطريق القديم: الموديل والأداة. بترجع (الرد، الخطأ، التفاصيل)."""
     answer = ""
     error = ""
     detail = ""
@@ -1045,32 +1290,7 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
 
     if note and answer:
         answer = note + "\n\n" + answer
-
-    finished_at = time.time()
-    log("task finished: status=%s error=%s in %d ms"
-        % ("error" if error else "done", (error or "")[:200],
-           max(0.0, finished_at - (_state.get("started_at") or finished_at)) * 1000.0))
-    with _lock:
-        global _run_seq
-        _run_seq += 1
-        started_at = _state.get("started_at") or finished_at
-        _state["status"] = "error" if error else "done"
-        _state["answer"] = answer
-        _state["error"] = error
-        _state["detail"] = detail
-        _state["finished_at"] = finished_at
-        _state["run_id"] = _run_seq
-        _state["task_ms"] = int(max(0.0, finished_at - started_at) * 1000.0)
-        runs = _state.setdefault("runs", [])
-        runs.append({
-            "id": _run_seq,
-            "task": _state.get("task") or "",
-            "answer": answer,
-            "error": error,
-            "detail": detail,
-            "elapsed": int(finished_at - started_at),
-        })
-        del runs[:-MAX_RUNS]
+    return answer, error, detail
 
 
 # --------------------------------------------------------------- الاستماع
