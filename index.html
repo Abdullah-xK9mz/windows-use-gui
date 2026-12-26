@@ -192,6 +192,24 @@
   button.send:hover:not(:disabled){background:var(--accent-dark)}
   button.send:disabled{background:#b9c6cd;cursor:not-allowed}
   .note{color:var(--muted);font-size:13px;margin-top:10px}
+  .batchopen{
+    background:#fff;border:1px solid var(--line);color:var(--accent-dark);
+    border-radius:12px;padding:9px 16px;font-family:inherit;font-size:14px;
+    font-weight:600;cursor:pointer;white-space:nowrap;
+  }
+  .batchopen:hover{background:#f2f8f8;border-color:#cfe0e2}
+  .batchstop{
+    background:#fdecea;border:1px solid var(--err-line);color:#7a2018;
+    border-radius:12px;padding:9px 16px;font-family:inherit;font-size:14px;
+    font-weight:600;cursor:pointer;white-space:nowrap;
+  }
+  .batchstop:hover:not(:disabled){background:#fbd9d4}
+  .batchstop:disabled{opacity:.6;cursor:default}
+  .batchpanel{margin-top:10px;border-top:1px dashed var(--line);padding-top:12px}
+  .batchhead{color:var(--muted);font-size:13px;margin-bottom:6px}
+  .batchpanel textarea{min-height:108px;font-size:15px}
+  .batchactions{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
+  .batchnote{color:var(--accent-dark);font-size:13.5px;margin-top:10px}
   .status{
     display:flex;align-items:center;gap:10px;
     background:#eef7f6;
@@ -321,10 +339,22 @@
     <textarea id="task" rows="3" placeholder="مثال: افتح Notepad واكتب Hello World" autofocus></textarea>
     <div class="row">
       <button id="mic" class="mic" type="button" title="اتكلم بدل ما تكتب">🎤</button>
+      <button id="batchOpen" class="batchopen" type="button">تشغيل قائمة</button>
+      <button id="batchStop" class="batchstop hidden" type="button">إيقاف القائمة</button>
       <div class="spacer"></div>
       <button id="send" class="send" type="button">نفّذ</button>
     </div>
+    <div id="batchPanel" class="batchpanel hidden">
+      <div class="batchhead">كل مهمة في سطر لوحدها. هتتنفذ بالترتيب، وكل واحدة بتظهر في السجل لوحدها بنتيجتها.</div>
+      <textarea id="batchTasks" rows="5" placeholder="افتح Notepad واكتب أهلا بك&#10;ثبّت VLC&#10;اقفل Notepad"></textarea>
+      <div class="batchactions">
+        <button id="batchStart" class="keysave" type="button">ابدأ</button>
+        <button id="batchCancel" class="keycancel" type="button">إلغاء</button>
+      </div>
+      <div id="batchMsg" class="keymsg hidden"></div>
+    </div>
   </section>
+  <div id="batchNote" class="batchnote hidden"></div>
   <div id="micNote" class="note hidden">المتصفح ده مش بيدعم الإدخال الصوتي. استخدم Edge أو Chrome، أو اكتب المهمة عادي.</div>
 
   <div id="status" class="status hidden">
@@ -371,6 +401,14 @@
   var changeKeyBtn = document.getElementById('changeKey');
   var quitBtn = document.getElementById('quitApp');
   var updateBtn = document.getElementById('updateApp');
+  var batchOpenBtn = document.getElementById('batchOpen');
+  var batchStopBtn = document.getElementById('batchStop');
+  var batchPanelEl = document.getElementById('batchPanel');
+  var batchTasksEl = document.getElementById('batchTasks');
+  var batchStartBtn = document.getElementById('batchStart');
+  var batchCancelBtn = document.getElementById('batchCancel');
+  var batchMsgEl = document.getElementById('batchMsg');
+  var batchNoteEl = document.getElementById('batchNote');
   var logBarEl = document.getElementById('logBar');
   var clearLogBtn = document.getElementById('clearLog');
   var logConfirmEl = document.getElementById('logConfirm');
@@ -385,7 +423,7 @@
   var savedSignature = null;
   var keyOpen = false;
   var keyFocused = false;
-  var renderedFinish = null;
+  var lastRunId = 0;
   var toastTimer = null;
   function fmt(sec) {
     sec = Math.max(0, Math.floor(sec || 0));
@@ -485,7 +523,8 @@
   });
 
   function applyState(s) {
-    running = s.status === 'running';
+    var batchActive = !!s.batch_active;
+    running = s.status === 'running' || batchActive;
     setupError = s.setup_error || '';
     needsKey = !!s.needs_key;
 
@@ -526,10 +565,26 @@
     }
     sendBtn.disabled = !!setupError || running;
 
-    if (s.finished_at && s.finished_at !== renderedFinish) {
-      renderedFinish = s.finished_at;
-      addCard(s.task, s.answer, s.error, s.elapsed, s.detail);
+    if (batchActive) {
+      batchNoteEl.textContent = 'المهمة ' + (s.batch_index || 0) + ' من ' + (s.batch_total || 0);
+      batchNoteEl.classList.remove('hidden');
+      batchStopBtn.classList.remove('hidden');
+      batchOpenBtn.classList.add('hidden');
+      batchPanelEl.classList.add('hidden');
+    } else {
+      batchNoteEl.classList.add('hidden');
+      batchStopBtn.classList.add('hidden');
+      batchOpenBtn.classList.remove('hidden');
     }
+
+    // كل مهمة خلصت ليها كارت لوحدها، بالترتيب. القائمة بتبعتهم واحد ورا التاني،
+    // والصفجة بترسم اللي لسه مااترسمناش.
+    (s.runs || []).forEach(function (run) {
+      if (run.id > lastRunId) {
+        lastRunId = run.id;
+        addCard(run.task, run.answer, run.error, run.elapsed, run.detail);
+      }
+    });
   }
 
   function refresh() {
@@ -562,7 +617,6 @@
       } else {
         taskEl.value = '';
         autogrow();
-        renderedFinish = null;
       }
       refresh();
     }).catch(function () {
@@ -577,6 +631,72 @@
       ev.preventDefault();
       send();
     }
+  });
+
+  function showBatchMsg(text) {
+    if (text) {
+      batchMsgEl.textContent = text;
+      batchMsgEl.classList.remove('hidden');
+    } else {
+      batchMsgEl.textContent = '';
+      batchMsgEl.classList.add('hidden');
+    }
+  }
+
+  batchOpenBtn.addEventListener('click', function () {
+    var hidden = batchPanelEl.classList.toggle('hidden');
+    showBatchMsg('');
+    if (!hidden) {
+      try { batchTasksEl.focus(); } catch (err) {}
+    }
+  });
+
+  batchCancelBtn.addEventListener('click', function () {
+    batchPanelEl.classList.add('hidden');
+    showBatchMsg('');
+  });
+
+  batchStartBtn.addEventListener('click', function () {
+    var text = batchTasksEl.value || '';
+    if (!text.trim()) {
+      showBatchMsg('اكتب مهمة واحدة على الأقل، كل مهمة في سطر.');
+      return;
+    }
+    batchStartBtn.disabled = true;
+    fetch('/api/batch', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text: text})
+    }).then(function (r) {
+      return r.json().then(function (data) { return {ok: r.ok, data: data}; });
+    }).then(function (res) {
+      batchStartBtn.disabled = false;
+      if (!res.ok) {
+        showBatchMsg((res.data && res.data.error) || 'مش قادر أبدأ القائمة.');
+        return;
+      }
+      batchPanelEl.classList.add('hidden');
+      batchTasksEl.value = '';
+      showBatchMsg('');
+      refresh();
+    }).catch(function () {
+      batchStartBtn.disabled = false;
+      showBatchMsg('مش قادر أوصل للبرنامج. اتأكد إنه لسه شغال.');
+    });
+  });
+
+  batchStopBtn.addEventListener('click', function () {
+    batchStopBtn.disabled = true;
+    fetch('/api/batch/stop', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}'
+    }).catch(function () {})
+      .then(function () {
+        batchStopBtn.disabled = false;
+        toast('هيقف بعد المهمة اللي شغالة');
+        refresh();
+      });
   });
 
   function postKey(payload) {

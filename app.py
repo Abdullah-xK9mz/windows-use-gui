@@ -28,6 +28,7 @@ HOST = "127.0.0.1"
 PORT = 8765
 PROVIDER = "google"
 MAX_TASK_CHARS = 3000
+MAX_BATCH = 50
 MODEL = "gemini-3.5-flash-lite"      # الموديل المضمون على مفتاحه
 STRONG_MODEL = "gemini-3.5-flash"    # أقوى، وممكن مايكونش متاح على مفتاحه
 
@@ -282,6 +283,9 @@ def _patch_desktop_typing() -> bool:
 
 _lock = threading.Lock()
 
+_run_seq = 0          # رقم متزايد لكل مهمة تخلص، عشان الصفحة تعرف الجديد
+MAX_RUNS = 50         # بنحتفظ بآخر 50 مهمة في الذاكرة وبس
+
 # موديلات رفضت إعداد التفكير من الـ API: بنفتكرها عشان ما نبعتهوش تاني
 # في كل مهمة، بدل ما كل مهمة تدفع محاولة فاشلة الأول.
 _thinking_rejected = set()
@@ -300,6 +304,12 @@ _state = {
     "key_notice": "",
     "mode": RUN_MODE,
     "model": RUN_MODEL,
+    "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
+    "run_id": 0,
+    "batch_active": False,
+    "batch_total": 0,
+    "batch_index": 0,
+    "batch_stopped": False,
 }
 
 
@@ -559,12 +569,71 @@ def snapshot() -> dict:
     return data
 
 
+_batch_stop = threading.Event()
+
+
+def _parse_batch(text: str):
+    """بترجع (قائمة المهام، رسالة خطأ). السطور الفاضية بتتخطى."""
+    tasks = [line.strip() for line in (text or "").splitlines()]
+    tasks = [line for line in tasks if line]
+    if not tasks:
+        return [], "اكتب مهمة واحدة على الأقل، كل مهمة في سطر."
+    if len(tasks) > MAX_BATCH:
+        return [], "الحد الأقصى %d مهمة في المرة. قسّمها على أكتر من قائمة." % MAX_BATCH
+    for number, task in enumerate(tasks, start=1):
+        if len(task) > MAX_TASK_CHARS:
+            return [], "السطر رقم %d طويل أوي، قسّمه على أكتر من سطر." % number
+    return tasks, ""
+
+
+def start_batch(tasks) -> bool:
+    """بتبدأ قائمة مهام بالترتيب. بترجع False لو فيه حاجة شغالة بالفعل."""
+    with _lock:
+        if _state["status"] == "running" or _state["batch_active"]:
+            return False
+        _state.update(batch_active=True, batch_total=len(tasks), batch_index=0,
+                      batch_stopped=False)
+    _batch_stop.clear()
+    threading.Thread(target=_run_batch, args=(list(tasks),), daemon=True).start()
+    return True
+
+
+def _run_batch(tasks) -> None:
+    """بتنفذ المهام واحدة ورا التانية، بنفس مسار المهمة العادية.
+
+    كل مهمة بتسيب نتيجتها في الحالة زي أي مهمة، فالصفحة بتحط لها كارت لوحده.
+    مهمة تفشل مش بتوقف القائمة: بتتسجل في wug.log ونكمل اللي بعدها.
+    """
+    total = len(tasks)
+    log("batch started: %d tasks" % total)
+    for index, task in enumerate(tasks, start=1):
+        if _batch_stop.is_set():
+            break
+        with _lock:
+            _state.update(status="running", task=task, started_at=time.time(),
+                          finished_at=None, answer="", error="", detail="",
+                          batch_index=index)
+        log("batch task %d/%d: %s" % (index, total, task[:120].replace("\n", " ")))
+        _run_task(task, RUN_MODE, RUN_MODEL, THINKING)
+        with _lock:
+            failed = _state["status"] == "error"
+            error = _state.get("error") or ""
+        if failed:
+            log("batch task %d/%d failed: %s | %s" % (index, total, task[:300], error[:300]))
+    stopped = _batch_stop.is_set()
+    with _lock:
+        _state["batch_active"] = False
+        _state["batch_stopped"] = stopped
+        done = _state.get("batch_index") or 0
+    log("batch finished after %d/%d tasks%s" % (done, total, " (stopped)" if stopped else ""))
+
+
 def start_task(task: str, level: str = "") -> bool:
     """بتبدأ مهمة واحدة. البارامتر level متساب بس عشان الصفحات القديمة اللي
     لسه بتبعته، ومش بيغيّر حاجة: الإعداد ثابت لكل المهام."""
     mode, model, thinking = RUN_MODE, RUN_MODEL, THINKING
     with _lock:
-        if _state["status"] == "running":
+        if _state["status"] == "running" or _state["batch_active"]:
             return False
         _state.update(
             status="running",
@@ -794,12 +863,27 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
         answer = note + "\n\n" + answer
 
     log("task finished: status=%s error=%s" % ("error" if error else "done", (error or "")[:200]))
+    finished_at = time.time()
     with _lock:
+        global _run_seq
+        _run_seq += 1
+        started_at = _state.get("started_at") or finished_at
         _state["status"] = "error" if error else "done"
         _state["answer"] = answer
         _state["error"] = error
         _state["detail"] = detail
-        _state["finished_at"] = time.time()
+        _state["finished_at"] = finished_at
+        _state["run_id"] = _run_seq
+        runs = _state.setdefault("runs", [])
+        runs.append({
+            "id": _run_seq,
+            "task": _state.get("task") or "",
+            "answer": answer,
+            "error": error,
+            "detail": detail,
+            "elapsed": int(finished_at - started_at),
+        })
+        del runs[:-MAX_RUNS]
 
 
 def _fetch_remote(name: str) -> bytes:
@@ -936,6 +1020,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(409, {"error": "فيه مهمة شغالة بالفعل. استنى تخلص الأول."})
                 return
             self._json(200, snapshot())
+        elif path == "/api/batch":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                self._json(400, {"error": "الطلب مش مفهوم."})
+                return
+            tasks, problem = _parse_batch(str(payload.get("text") or ""))
+            if problem:
+                self._json(400, {"error": problem})
+                return
+            if not start_batch(tasks):
+                self._json(409, {"error": "فيه مهمة أو قائمة شغالة بالفعل. استنى تخلص الأول."})
+                return
+            self._json(200, snapshot())
+        elif path == "/api/batch/stop":
+            _batch_stop.set()
+            log("batch stop requested from the page")
+            self._json(200, snapshot())
         elif path == "/api/key":
             try:
                 payload = json.loads(raw.decode("utf-8") or "{}")
@@ -1025,7 +1127,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, snapshot())
         elif path == "/api/update":
             with _lock:
-                busy = _state["status"] == "running"
+                busy = _state["status"] == "running" or _state["batch_active"]
             if busy:
                 self._json(200, {
                     "status": "busy",
