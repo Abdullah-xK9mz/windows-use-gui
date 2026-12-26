@@ -263,11 +263,8 @@ MISSING_PACKAGE_MSG = (
 
 MISSING_KEY_MSG = (
     "مفتاح Gemini مش متسجل.\n"
-    "الصق مفتاحك في خانة المفاتيح اللي فوق ودوس حفظ المفاتيح، وهتشتغل على طول من غير ما تقفل حاجة.\n"
-    "لو عندك أكتر من مفتاح، حط كل مفتاح في سطر لوحده، والبرنامج هيبدّل لوحده لما واحد يخلص.\n\n"
-    "ولو حبيت طريقة تانية، من PowerShell:\n"
-    "python -m windows_use.cli -p google -m gemini-3.5-flash-lite\n"
-    "وبعدين اكتب: \\key والصق المفتاح."
+    "الصق المفتاح في خانة المفاتيح فوق ودوس حفظ، وهتشتغل على طول.\n"
+    "لو عندك أكتر من مفتاح، كل مفتاح في سطر، والبرنامج هيبدّل لوحده لما واحد يخلص."
 )
 
 CREATE_NO_WINDOW = 0x08000000
@@ -558,10 +555,11 @@ def _key_hint(key: str) -> str:
 
 def _refresh_key_state() -> None:
     keys = _read_keys()
-    setup_error, needs_key = check_setup()
+    setup_error, needs_key, tool_error = check_setup()
     signature = _keys_signature(keys)
     with _lock:
         _state["setup_error"] = setup_error
+        _state["tool_error"] = tool_error
         _state["needs_key"] = needs_key
         _state["key_count"] = len(keys)
         _state["key_hints"] = [_key_hint(key) for key in keys]
@@ -717,30 +715,33 @@ def _make_llm(model: str = MODEL, key: str = "", thinking=NO_THINKING):
 
 
 def check_setup():
-    """بترجع (رسالة عربي أو نص فاضي، محتاج مفتاح؟)."""
+    """بترجع (خطأ يمنع الشغل، محتاج مفتاح؟، تحذير مش بيمنع).
+
+    غياب أداة windows-use مش بيمنع الصفحة: الأوامر السريعة زي "افتح تيك توك"
+    بتشتغل من غيرها، فبنحذّره بس. المفتاح هو اللي بيمنع فعلاً.
+    """
     try:
         if importlib.util.find_spec("windows_use") is None:
-            return MISSING_PACKAGE_MSG, False
+            return "", False, MISSING_PACKAGE_MSG
     except Exception:
-        return MISSING_PACKAGE_MSG, False
+        return "", False, MISSING_PACKAGE_MSG
 
     try:
         from windows_use.cli.setup import create_llm
     except Exception as exc:
-        return (
-            "في جزء من أداة windows-use مش راضي يتحمل على الجهاز، فالصفحة مش قادرة تشغلها.\n"
-            "ده مش من مفتاحك ولا من إعداداتك، دي حاجة في الأداة نفسها.\n"
-            "ابعت السطر اللي تحت (تفاصيل تقنية) وأنا أظبطها.\n\n"
-            "تفاصيل تقنية: %s: %s" % (type(exc).__name__, exc)
-        ), False
+        log("windows_use import failed: %s: %s" % (type(exc).__name__, exc))
+        return "", False, (
+            "في جزء من أداة windows-use مش راضي يتحمل على الجهاز. "
+            "الأوامر البسيطة شغالة، والطلبات اللي محتاجة الموديل لأ."
+        )
 
     try:
         _apply_key()
         _make_llm()
     except Exception as exc:
-        return MISSING_KEY_MSG + "\n\nتفاصيل تقنية: %s: %s" % (type(exc).__name__, exc), True
+        return MISSING_KEY_MSG, True, ""
 
-    return "", False
+    return "", False, ""
 
 
 def snapshot() -> dict:
@@ -871,9 +872,8 @@ def _is_model_error(message: str) -> bool:
 
 
 QUOTA_RAW = (
-    "خلصت حصة النهارده على الموديلات المتاحة.\n"
-    "الحساب المجاني ليه 20 طلب في اليوم لكل موديل، والحصة بترجع %s.\n"
-    "لو مستعجل: استنى بكرة، أو فعّل الدفع على مفتاحك من Google AI Studio عشان تشيل الحد."
+    "خلصت حصة النهارده على الموديلات المتاحة، وبترجع %s.\n"
+    "لو مستعجل: فعّل الدفع على مفتاحك من Google AI Studio، أو حط مفتاح تاني."
 )
 
 
@@ -1204,24 +1204,14 @@ def _fast_command(text: str):
     if not norm:
         return None
 
-    # 1) الصوت: ارفع/وطّي/اكتم
-    if "صوت" in norm or any(word in norm for word in ("اكتم", "mute")):
-        if any(word in norm for word in ("اكتم", "كتم", "mute")):
-            return _fast_volume("mute")
-        if any(word in norm for word in ("ارفع", "علي", "زود", "كبر")):
-            return _fast_volume("up", 10)
-        if any(word in norm for word in ("وطي", "قلل", "نزل", "صغر")):
-            return _fast_volume("down", 10)
-        if norm in ("الصوت", "صوت", "رجع الصوت", "رجع الصوت"):
-            return _fast_volume("up", 2)
-
-    # 2) قفل برنامج
+    # 1) قفل برنامج
     if any(word in norm for word in ("اقفل", "قفل", "سكر")):
         row = _fast_find(FAST_APPS, norm)
         if row:
             return _fast_close_app(row[3], row[1])
 
-    # 3) فتح موقع أو برنامج
+    # 2) فتح موقع أو برنامج (قبل الصوت، عشان "افتح يوتيوب وشغل حاجة صوت"
+    #    تفتح يوتيوب مش تعلّي الصوت)
     if "افتح" in norm or "فتح" in norm or "شغل" in norm:
         row = _fast_find(FAST_SITES, norm)
         if row:
@@ -1229,7 +1219,6 @@ def _fast_command(text: str):
         row = _fast_find(FAST_APPS, norm)
         if row:
             return _fast_open_app(row[2], row[1])
-        # رابط مكتوب صريح: افتح example.com
         link = re.search(r"((?:https?://)?[a-z0-9-]+\.[a-z]{2,}(?:/[^\s]*)?)", norm)
         if link and "." in link.group(1):
             url = link.group(1)
@@ -1237,11 +1226,61 @@ def _fast_command(text: str):
                 url = "https://" + url
             return _fast_open_site(url, link.group(1))
 
+    # 3) الصوت: ارفع/وطّي/اكتم
+    if "صوت" in norm or any(word in norm for word in ("اكتم", "mute")):
+        if any(word in norm for word in ("اكتم", "كتم", "mute")):
+            return _fast_volume("mute")
+        if any(word in norm for word in ("ارفع", "علي", "زود", "كبر")):
+            return _fast_volume("up", 10)
+        if any(word in norm for word in ("وطي", "قلل", "نزل", "صغر")):
+            return _fast_volume("down", 10)
+        if norm in ("الصوت", "صوت", "رجع الصوت"):
+            return _fast_volume("up", 2)
+
     return None
+
+
+ARABIC = re.compile(r"[\u0600-\u06ff]")
+
+
+def _plain_error(message: str, detail: str = ""):
+    """بترجع (رسالة عربي قصيرة للمستخدم، التفاصيل التقنية).
+
+    أي خطأ جاي من المكتبات أو من الشبكة بيتحوّل لجملة واحدة مفيدة، والنص
+    التقني بيتخزن في "تفاصيل تقنية" اللي بتتفتح بالزرار، مش في وشه.
+    """
+    text = (message or "").strip()
+    if not text:
+        return "", detail
+    low = text.lower()
+    ours = any(text.startswith(known) for known in (MISSING_KEY_MSG, MISSING_PACKAGE_MSG))
+    if ours or (ARABIC.search(text) and len(text) <= 600
+                and not text.lower().startswith(("modulenotfound", "importerror"))):
+        # رسالة من عندنا أصلاً: بنسيبها زي ما هي
+        return text, detail
+    if _is_quota_error(text):
+        return _quota_message(text), detail or text
+    if any(hint in low for hint in ("api key", "api_key", "unauthenticated", "permission_denied",
+                                    "invalid argument", "401", "403")):
+        return "المفتاح مش مقبول. اتأكد إنه صح من الصفحة وجرب تاني.", detail or text
+    if any(hint in low for hint in ("getaddrinfo", "name resolution", "connection", "network",
+                                    "timed out", "timeout", "ssl", "proxy", "unreachable")):
+        return "مفيش نت أو الاتصال قطع. اتأكد من الإنترنت وجرب تاني.", detail or text
+    if any(hint in low for hint in ("windows_use", "windows-use", "no module named")):
+        return ("الطلب ده محتاج جزء من البرنامج مش متثبت على الجهاز. "
+                "الأوامر البسيطة زي «افتح تيك توك» شغالة عادي."), detail or text
+    if any(hint in low for hint in ("404", "not found", "model")):
+        return "الموديل مش متاح على مفتاحك دلوقتي. جرب تاني بعد شوية.", detail or text
+    return ("حصلت مشكلة ومقدرتش أنفّذ الطلب. جرّب تاني، ولو اتكررت ابعتلي "
+            "«تفاصيل تقنية» اللي تحت."), detail or text
 
 
 def _finish_run(answer: str, error: str, detail: str) -> None:
     """بتقفل المهمة: بتسجّل النتيجة والوقت وتحدّث الصفحة."""
+    if error:
+        error, detail = _plain_error(error, detail)
+    with _lock:
+        _state["slow"] = ""       # علامة "هتاخد وقت" بتتشال مع نهاية المهمة
     finished_at = time.time()
     log("task finished: status=%s error=%s in %d ms"
         % ("error" if error else "done", (error or "")[:200],
@@ -1280,6 +1319,10 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
     if planned is not None:
         _finish_run(planned, "", "")
         return
+    if plan_error and ARABIC.search(plan_error):
+        # رسالة من عندنا (مفيش مفتاح مثلًا): نقولها زي ما هي بدل ما نجرب لوب
+        _finish_run("", plan_error, "")
+        return
     if needs_loop:
         with _lock:
             _state["slow"] = ("المهمة دي محتاجة خطوات كتير، فهتاخد وقت أطول من العادة.")
@@ -1297,12 +1340,44 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
 # بيرجّع MULTI، وساعتها بس بنروح للأداة القديمة (لوب)، وبنقول في الكارت إن
 # المهمة دي هتاخد وقت.
 PLAN_PROMPT = (
-    "أنت بتنفذ طلب على ويندوز 11. الطلب: %s\n\n"
-    "لو الطلب بيتنفذ بأمر واحد في cmd أو PowerShell، اكتب الأمر في سطر واحد لوحده، "
-    "من غير شرح ومن غير علامات اقتباس زايدة.\n"
-    "لو الطلب محتاج أكتر من خطوة، أو محتاج حد يشوف الشاشة أو يكتب في برنامج، اكتب كلمة واحدة: MULTI\n"
+    "بتخوّل طلب المستخدم لأمر واحد على ويندوز 11. الطلب: {task}\n\n"
+    "قواعد:\n"
+    "- الأمر بيتنفذ في cmd بحساب المستخدم العادي، مش أدمن.\n"
+    "- سطر واحد بس فيه الأمر نفسه، من غير شرح ومن غير ``` ومن غير كلمة (الأمر).\n"
+    "- ماتخترعش مسارات: استخدم %USERPROFILE% أو المسار اللي في الطلب.\n"
+    "- لفتح موقع: start \"\" \"https://example.com\"\n"
+    "- لو محتاج أكتر من خطوة، أو محتاج حد يشوف الشاشة أو يكتب في برنامج، "
+    "أو الطلب مش واضح، اكتب كلمة واحدة: MULTI\n"
     "متكتبش أي حاجة تانية."
 )
+
+# بادئات بيلفّها الموديل حوالين الأمر أحيانًا، وبنشيلها قبل التنفيذ.
+PLAN_PREFIXES = ("الأمر:", "الامر:", "الأمر هو:", "cmd:", "command:", "shell:",
+                 "powershell:", ">")
+
+
+def _plan_clean(line: str) -> str:
+    """بتشيل الزيادة اللي حوالين الأمر: بادئة، علامات اقتباس، أو ``` ."""
+    text = (line or "").strip()
+    text = text.strip("`").strip()
+    for prefix in PLAN_PREFIXES:
+        if text.lower().startswith(prefix.lower()):
+            text = text[len(prefix):].strip()
+    if text.startswith('"') and text.endswith('"') and len(text) > 2:
+        text = text[1:-1].strip()
+    return text
+
+
+# أوامر PowerShell مش هتشتغل في cmd، فبنعرفها ونشغّلها في PowerShell.
+POWERSHELL_HINTS = ("start-process", "get-", "set-", "new-", "remove-", "stop-process",
+                    "invoke-", "select-", "where-object", "$env:", "powershell")
+
+
+def _command_shell(command: str):
+    low = (command or "").lower()
+    if any(hint in low for hint in POWERSHELL_HINTS):
+        return ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+    return ["cmd", "/c", command]
 
 # أوامر بتضيّع الجهاز: مش بننفذها حتى لو الموديل طلبها.
 PLAN_BLOCKED = ("format ", "format.com", "diskpart", "bcdedit", "vssadmin",
@@ -1323,7 +1398,7 @@ def _plan_command(task: str):
 
                 client = genai.Client(api_key=key)
                 response = client.models.generate_content(
-                    model=model, contents=PLAN_PROMPT % task)
+                    model=model, contents=PLAN_PROMPT.replace("{task}", task))
                 text = (getattr(response, "text", "") or "").strip()
             except Exception as exc:
                 last_error = "%s: %s" % (type(exc).__name__, exc)
@@ -1333,7 +1408,7 @@ def _plan_command(task: str):
                 return "", False, last_error
             line = ""
             for candidate in text.splitlines():
-                candidate = candidate.strip().strip("`").strip()
+                candidate = _plan_clean(candidate)
                 if candidate:
                     line = candidate
                     break
@@ -1353,7 +1428,7 @@ def _plan_is_blocked(command: str) -> bool:
 def _run_command(command: str, timeout: float = 90.0):
     """بينفذ أمر واحد في cmd ويرجّع (نجح، الخرج)."""
     try:
-        result = subprocess.run(["cmd", "/c", command], capture_output=True,
+        result = subprocess.run(_command_shell(command), capture_output=True,
                                 timeout=timeout, creationflags=CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired:
         return False, "الأمر خد وقت أطول من المسموح، وقفته."

@@ -258,6 +258,7 @@
   .wakestate.follow{background:#e8f4f2;border-color:#b9dcd7;color:var(--accent-dark);font-weight:700}
   .bootnote{margin:10px 0 0;padding:9px 12px;border-radius:10px;background:#eef4fb;
     border:1px solid #cfdff2;color:#2c5480;font-size:12.5px;unicode-bidi:plaintext}
+  .banner.warn{background:#fff6e6;border-color:#f2dcb3;color:#8a5b12}
   .slownote{margin:10px 0 0;padding:9px 12px;border-radius:10px;background:#fff6e6;
     border:1px solid #f2dcb3;color:#8a5b12;font-size:12.5px;unicode-bidi:plaintext}
   .updatenote{
@@ -421,6 +422,7 @@
       <span class="waketitle">الاستماع بالصوت</span>
       <span id="wakeState" class="wakestate">مش شغال</span>
       <span class="wakespacer"></span>
+      <button id="wakeRetry" class="wakestop stopped hidden" type="button">جرّب تاني</button>
       <button id="wakeStop" class="wakestop hidden" type="button">قف</button>
     </div>
     <div class="wakephrase">كلمة التنبيه: <b id="wakePhrase">Hey Jarvis</b></div>
@@ -489,6 +491,7 @@
   var batchNoteEl = document.getElementById('batchNote');
   var wakeStateEl = document.getElementById('wakeState');
   var wakeStopBtn = document.getElementById('wakeStop');
+  var wakeRetryBtn = document.getElementById('wakeRetry');
   var wakeLinesEl = document.getElementById('wakeLines');
   var wakeProgEl = document.getElementById('wakeProg');
   var wakePhraseEl = document.getElementById('wakePhrase');
@@ -541,7 +544,10 @@
 
     var q = document.createElement('div');
     q.className = 'card-task';
-    q.textContent = task;
+    // المهمة الطويلة بتتقص في الكارت، النص كامل مش محتاج يزحم الصفحة
+    var shown = String(task || '');
+    q.textContent = shown.length > 220 ? shown.slice(0, 220) + '…' : shown;
+    q.title = shown.length > 220 ? shown : '';
     card.appendChild(q);
 
     if (error) {
@@ -680,6 +686,8 @@
     wakeStopBtn.classList.toggle('stopped', paused);
     wakeStopBtn.classList.toggle('hidden',
       !(paused || status === 'listening' || status === 'installing' || status === 'preparing'));
+    // في حالة الخطأ أو الوقف مفيش زرار يرجّعه، فبنحط زرار واحد صريح
+    wakeRetryBtn.classList.toggle('hidden', !(status === 'error' || status === 'stopped'));
 
     var progress = w.progress;
     if (progress && progress.total) {
@@ -725,6 +733,17 @@
       });
   });
 
+  wakeRetryBtn.addEventListener('click', function () {
+    wakeRetryBtn.disabled = true;
+    fetch('/api/wake/start', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})
+      .catch(function () {})
+      .then(function () {
+        wakeRetryBtn.disabled = false;
+        toast('بحاول أشغّل الاستماع تاني');
+        refresh();
+      });
+  });
+
   function applyState(s) {
     renderWake(s.wake, s);
     var updateMessage = (s.update && s.update.message) || '';
@@ -733,10 +752,14 @@
     var batchActive = !!s.batch_active;
     running = s.status === 'running' || batchActive;
     setupError = s.setup_error || '';
+    var toolError = s.tool_error || '';
     needsKey = !!s.needs_key;
 
-    setupEl.classList.toggle('hidden', !setupError);
-    setupText.textContent = setupError || '';
+    // تحذير (زي windows-use مش متثبت) بيظهر بس مش بيمنع الأوامر السريعة
+    var banner = setupError || toolError;
+    setupEl.classList.toggle('hidden', !banner);
+    setupText.textContent = banner;
+    setupEl.classList.toggle('warn', !setupError && !!toolError);
 
     var showCard = needsKey || keyOpen;
     keyCardEl.classList.toggle('hidden', !showCard);
