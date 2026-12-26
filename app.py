@@ -2013,6 +2013,228 @@ def _pill_stop() -> None:
     _pill["closed"] = True
 
 
+# ------------------------------------------------ أيقونة جنب الساعة
+# أيقونة صغيرة جنب ساعة ويندوز: افتح الصفحة / اقفل البرنامج. كلها win32 من
+# غير أي مكتبة زيادة، ولو أي خطوة فشلت بنسجل السبب في wug.log ونكمل عادي.
+TRAY = True
+TRAY_MENU = (("افتح الصفحة", "open"), ("اقفل البرنامج", "quit"))
+_tray = {"ready": False, "hwnd": None}
+_server_ref = {"server": None}
+
+
+def _focus_browser_window() -> bool:
+    """بترفع نافذة المتصفح اللي مفتوحة قدام بدل ما تفتح تاب جديد."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        found = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+        def visit(hwnd, _param):
+            if user32.IsWindowVisible(hwnd):
+                buffer = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, buffer, 256)
+                if buffer.value in FAST_BROWSER_CLASSES:
+                    found.append(hwnd)
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(visit), 0)
+        for hwnd in found:
+            user32.ShowWindow(hwnd, 9)            # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+        return bool(found)
+    except Exception as exc:                       # noqa: BLE001
+        log("tray: focus browser failed (%s)" % type(exc).__name__)
+        return False
+
+
+def _tray_open_page() -> None:
+    """بتجيب الصفحة قدام: لو مفتوحة بترفع المتصفح، ولو مقفولة بتفتحها."""
+    url = "http://%s:%d/" % (HOST, _server_port["port"])
+    if time.time() - _page_seen["at"] <= 15 and _focus_browser_window():
+        log("tray: browser brought to front")
+        return
+    log("tray: opening the page (%s)" % url)
+    _open_browser(url)
+
+
+def _tray_quit() -> None:
+    """قفل البرنامج من الأيقونة: بتشيل الأيقونة وتقفل السيرفر."""
+    log("tray: quit")
+    _tray_remove()
+    try:
+        _wake_stop()
+    except Exception:                              # noqa: BLE001
+        pass
+    server = _server_ref.get("server")
+    if server is not None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+
+def _tray_action(which: str) -> None:
+    """بتنفذ اختيار من قايمة الأيقونة."""
+    if which == "open":
+        _tray_open_page()
+    elif which == "quit":
+        _tray_quit()
+
+
+def _tray_run() -> None:
+    """بتعمل الأيقونة وتقعد تسمع كليكاتها (ويندوز بس)."""
+    if not TRAY or os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        kernel32 = ctypes.windll.kernel32
+
+        WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                                     wintypes.WPARAM, wintypes.LPARAM)
+
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC),
+                        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                        ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                        ("lpszMenuName", wintypes.LPCWSTR),
+                        ("lpszClassName", wintypes.LPCWSTR)]
+
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+                        ("uID", wintypes.UINT), ("uFlags", wintypes.UINT),
+                        ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
+                        ("szTip", wintypes.WCHAR * 128), ("dwState", wintypes.DWORD),
+                        ("dwStateMask", wintypes.DWORD), ("szInfo", wintypes.WCHAR * 256),
+                        ("uVersion", wintypes.UINT), ("szInfoTitle", wintypes.WCHAR * 64),
+                        ("dwInfoFlags", wintypes.DWORD),
+                        ("guidItem", ctypes.c_byte * 16),
+                        ("hBalloonIcon", wintypes.HICON)]
+
+        WM_DESTROY = 0x0002
+        WM_COMMAND = 0x0111
+        WM_APP = 0x8000
+        CALLBACK = WM_APP + 20
+        WM_LBUTTONUP = 0x0202
+        WM_RBUTTONUP = 0x0205
+        NIM_ADD, NIM_DELETE = 0, 2
+        NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x1, 0x2, 0x4
+
+        hinst = kernel32.GetModuleHandleW(None)
+        user32.LoadIconW.restype = wintypes.HICON
+        user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+        icon = user32.LoadIconW(None, ctypes.c_void_p(32512))   # IDI_APPLICATION
+
+        def on_menu(hwnd, x, y):
+            menu = user32.CreatePopupMenu()
+            for index, (label, _which) in enumerate(TRAY_MENU, start=1):
+                user32.AppendMenuW(menu, 0x0000, index, label)
+            user32.SetForegroundWindow(hwnd)
+            user32.TrackPopupMenu(menu, 0x0002, x, y, 0, hwnd, None)
+            user32.PostMessageW(hwnd, 0, 0, 0)
+            user32.DestroyMenu(menu)
+
+        def wndproc(hwnd, message, wparam, lparam):
+            try:
+                if message == CALLBACK:
+                    event = lparam & 0xFFFF
+                    if event in (WM_RBUTTONUP, WM_LBUTTONUP):
+                        point = wintypes.POINT()
+                        user32.GetCursorPos(ctypes.byref(point))
+                        on_menu(hwnd, point.x, point.y)
+                elif message == WM_COMMAND:
+                    index = wparam & 0xFFFF
+                    if 1 <= index <= len(TRAY_MENU):
+                        log("tray: menu %s" % TRAY_MENU[index - 1][1])
+                        _tray_action(TRAY_MENU[index - 1][1])
+                elif message == WM_DESTROY:
+                    user32.PostQuitMessage(0)
+            except Exception as exc:               # noqa: BLE001
+                log("tray: wndproc failed (%s)" % exc)
+            return user32.DefWindowProcW(hwnd, message, wparam, lparam)
+
+        procedure = WNDPROC(wndproc)               # لازم يفضل محتفظ بيه
+        klass = WNDCLASSW()
+        klass.lpfnWndProc = procedure
+        klass.hInstance = hinst
+        klass.lpszClassName = "WindowsUseTray"
+        if not user32.RegisterClassW(ctypes.byref(klass)):
+            log("tray: RegisterClass failed (%s)" % ctypes.get_last_error())
+            return
+        HWND_MESSAGE = wintypes.HWND(-3)
+        hwnd = user32.CreateWindowExW(0, "WindowsUseTray", "windows-use", 0, 0, 0, 0, 0,
+                                      HWND_MESSAGE, None, hinst, None)
+        if not hwnd:
+            log("tray: CreateWindowEx failed (%s)" % ctypes.get_last_error())
+            return
+        _tray["hwnd"] = hwnd
+
+        data = NOTIFYICONDATAW()
+        data.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        data.hWnd = hwnd
+        data.uID = 1
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        data.uCallbackMessage = CALLBACK
+        data.hIcon = icon
+        data.szTip = "windows-use - افتح أو اقفل"
+        if not shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(data)):
+            log("tray: Shell_NotifyIcon failed")
+            return
+        _tray["ready"] = True
+        log("tray: icon shown")
+
+        message = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(message))
+            user32.DispatchMessageW(ctypes.byref(message))
+        _tray["ready"] = False
+    except Exception as exc:                       # noqa: BLE001
+        log("tray: failed (%s)" % exc)
+
+
+def _tray_start() -> None:
+    if not TRAY or os.name != "nt" or _tray["ready"]:
+        return
+    threading.Thread(target=_tray_run, daemon=True).start()
+
+
+def _tray_remove() -> None:
+    """بتشيل الأيقونة من جنب الساعة."""
+    hwnd = _tray.get("hwnd")
+    _tray["ready"] = False
+    if os.name != "nt" or not hwnd:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+                        ("uID", wintypes.UINT), ("uFlags", wintypes.UINT),
+                        ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
+                        ("szTip", wintypes.WCHAR * 128), ("dwState", wintypes.DWORD),
+                        ("dwStateMask", wintypes.DWORD), ("szInfo", wintypes.WCHAR * 256),
+                        ("uVersion", wintypes.UINT), ("szInfoTitle", wintypes.WCHAR * 64),
+                        ("dwInfoFlags", wintypes.DWORD),
+                        ("guidItem", ctypes.c_byte * 16),
+                        ("hBalloonIcon", wintypes.HICON)]
+
+        data = NOTIFYICONDATAW()
+        data.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        data.hWnd = hwnd
+        data.uID = 1
+        ctypes.windll.shell32.Shell_NotifyIconW(2, ctypes.byref(data))   # NIM_DELETE
+        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)            # WM_CLOSE
+    except Exception as exc:                       # noqa: BLE001
+        log("tray: remove failed (%s)" % exc)
+
+
 # ---------------------------------------------------------------- المؤشر
 # المؤشر الأزرق اللي بيقف على مكان الحركة قبلها. سطر واحد يفتح ويقفل:
 # لو عمل أي مشكلة على جهازه، خليها False وخلص. مش بيتشغّل غير على ويندوز.
@@ -4757,6 +4979,7 @@ def main() -> int:
         return 1
 
     _server_port["port"] = port
+    _server_ref["server"] = server
     with _lock:
         _state["preparing"] = True       # الصفحة بتقراها وتكتب "بجهّز…"
     url = "http://%s:%d/" % (HOST, port)
@@ -4775,6 +4998,7 @@ def main() -> int:
     threading.Thread(target=_wake_autostart, daemon=True).start()
     threading.Thread(target=_esc_hotkey, daemon=True).start()
     _pill_start()
+    _tray_start()
     if not _is_background():
         _startup_first_run()
 
