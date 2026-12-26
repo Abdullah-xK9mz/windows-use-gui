@@ -210,6 +210,40 @@
   .batchpanel textarea{min-height:108px;font-size:15px}
   .batchactions{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
   .batchnote{color:var(--accent-dark);font-size:13.5px;margin-top:10px}
+  .wakecard{
+    background:var(--card);border:1px solid var(--line);border-radius:16px;
+    padding:12px 14px;margin-top:14px;
+    box-shadow:0 1px 2px rgba(16,32,42,.04);
+  }
+  .wakehead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .waketitle{font-size:14.5px;font-weight:700}
+  .wakestate{
+    font-size:12.5px;color:var(--muted);background:#f2f7f7;
+    border:1px solid #e0ecec;border-radius:999px;padding:2px 10px;
+  }
+  .wakestate.on{background:#eef7f6;border-color:#cfe6e3;color:var(--accent-dark)}
+  .wakestate.bad{background:var(--err-bg);border-color:var(--err-line);color:#7a2018}
+  .wakespacer{flex:1}
+  .wakebtn{
+    background:#fff;border:1px solid #cfe0e2;color:var(--accent-dark);
+    border-radius:12px;padding:8px 16px;font-family:inherit;font-size:14px;
+    font-weight:600;cursor:pointer;
+  }
+  .wakebtn:hover:not(:disabled){background:#f2f8f8}
+  .wakebtn:disabled{background:#eef2f4;border-color:#e3e9ee;color:#a9b6bf;cursor:default}
+  .wakestop{
+    background:#fdecea;border:1px solid var(--err-line);color:#7a2018;
+    border-radius:12px;padding:8px 16px;font-family:inherit;font-size:14px;
+    font-weight:600;cursor:pointer;
+  }
+  .wakestop:hover:not(:disabled){background:#fbd9d4}
+  .wakestop:disabled{opacity:.6;cursor:default}
+  .wakelines{
+    margin-top:10px;border-top:1px dashed var(--line);padding-top:8px;
+    font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:3px;
+  }
+  .wakelines div{unicode-bidi:plaintext}
+  .wakemsg{color:#7a2018;font-size:13px}
   .status{
     display:flex;align-items:center;gap:10px;
     background:#eef7f6;
@@ -355,6 +389,17 @@
     </div>
   </section>
   <div id="batchNote" class="batchnote hidden"></div>
+
+  <div id="wakeCard" class="wakecard">
+    <div class="wakehead">
+      <span class="waketitle">الاستماع بالصوت</span>
+      <span id="wakeState" class="wakestate">مش شغال</span>
+      <span class="wakespacer"></span>
+      <button id="wakeStart" class="wakebtn" type="button">شغّل الاستماع</button>
+      <button id="wakeStop" class="wakestop hidden" type="button">قف</button>
+    </div>
+    <div id="wakeLines" class="wakelines hidden"></div>
+  </div>
   <div id="micNote" class="note hidden">المتصفح ده مش بيدعم الإدخال الصوتي. استخدم Edge أو Chrome، أو اكتب المهمة عادي.</div>
 
   <div id="status" class="status hidden">
@@ -409,6 +454,10 @@
   var batchCancelBtn = document.getElementById('batchCancel');
   var batchMsgEl = document.getElementById('batchMsg');
   var batchNoteEl = document.getElementById('batchNote');
+  var wakeStateEl = document.getElementById('wakeState');
+  var wakeStartBtn = document.getElementById('wakeStart');
+  var wakeStopBtn = document.getElementById('wakeStop');
+  var wakeLinesEl = document.getElementById('wakeLines');
   var logBarEl = document.getElementById('logBar');
   var clearLogBtn = document.getElementById('clearLog');
   var logConfirmEl = document.getElementById('logConfirm');
@@ -522,7 +571,73 @@
     toast('اتمسح السجل');
   });
 
+  var WAKE_TEXT = {
+    none: 'مش شغال',
+    installing: 'بيثبّت…',
+    listening: 'بيسمع',
+    stopped: 'واقف',
+    error: 'فيه مشكلة'
+  };
+
+  function renderWake(w) {
+    w = w || {};
+    var status = w.status || 'none';
+    wakeStateEl.textContent = WAKE_TEXT[status] || WAKE_TEXT.none;
+    wakeStateEl.classList.toggle('on', status === 'listening');
+    wakeStateEl.classList.toggle('bad', status === 'error');
+    wakeStartBtn.disabled = (status === 'installing' || status === 'listening');
+    wakeStopBtn.classList.toggle('hidden', !(status === 'listening' || status === 'installing'));
+
+    var lines = w.lines || [];
+    wakeLinesEl.textContent = '';
+    lines.forEach(function (line) {
+      var row = document.createElement('div');
+      row.textContent = line;
+      wakeLinesEl.appendChild(row);
+    });
+    if (w.message) {
+      var msg = document.createElement('div');
+      msg.className = 'wakemsg';
+      msg.textContent = w.message;
+      wakeLinesEl.appendChild(msg);
+    }
+    wakeLinesEl.classList.toggle('hidden', !lines.length && !w.message);
+  }
+
+  wakeStartBtn.addEventListener('click', function () {
+    wakeStartBtn.disabled = true;
+    fetch('/api/wake/start', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}'
+    }).then(function (r) {
+      return r.json().then(function (data) { return {ok: r.ok, data: data}; });
+    }).then(function (res) {
+      if (!res.ok) toast((res.data && res.data.error) || 'مش قادر أشغّل الاستماع.');
+      refresh();
+    }).catch(function () {
+      toast('مش قادر أوصل للبرنامج.');
+    }).then(function () {
+      wakeStartBtn.disabled = false;
+    });
+  });
+
+  wakeStopBtn.addEventListener('click', function () {
+    wakeStopBtn.disabled = true;
+    fetch('/api/wake/stop', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}'
+    }).catch(function () {})
+      .then(function () {
+        wakeStopBtn.disabled = false;
+        toast('الاستماع وقف');
+        refresh();
+      });
+  });
+
   function applyState(s) {
+    renderWake(s.wake);
     var batchActive = !!s.batch_active;
     running = s.status === 'running' || batchActive;
     setupError = s.setup_error || '';

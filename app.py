@@ -67,6 +67,19 @@ APP_FILE = BASE_DIR / "app.py"
 APP_MARKER = "# windows-use-gui-marker v1"
 INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
 RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
+
+# الاستماع بالصوت: ملفاته بتتنزّل من فولدر wake في نفس الريبو،
+# وبتتثبت وتشتغل في عملية لوحدها.
+WAKE_DIR = BASE_DIR / "windows-use-wake"
+WAKE_LOG = BASE_DIR / "wake.log"
+WAKE_SCRIPT = "wake_listener.py"
+WAKE_PACKAGES = ("sounddevice>=0.4.6", "numpy>=1.24", "openwakeword>=0.6.0",
+                 "google-genai>=0.3.0")
+# الاستنى بين محاولات التثبيت (ثواني)، وبعد آخر واحدة كل نص ساعة، من غير حد أقصى.
+WAKE_WAITS = (60, 120, 300, 600, 1200)
+WAKE_WAIT_MAX = 1800
+WAKE_FATAL = ("no matching distribution", "could not find a version",
+              "not supported on this platform", "is not a supported wheel")
 UPDATE_FILES = ("app.py", "index.html")
 UPDATE_TIMEOUT = 20
 
@@ -304,6 +317,7 @@ _state = {
     "key_notice": "",
     "mode": RUN_MODE,
     "model": RUN_MODEL,
+    "wake": {"status": "none", "message": "", "lines": []},
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
     "run_id": 0,
     "batch_active": False,
@@ -557,6 +571,10 @@ def check_setup():
 def snapshot() -> dict:
     with _lock:
         data = dict(_state)
+        wake = dict(data.get("wake") or {})
+        wake["lines"] = list(wake.get("lines") or [])
+        data["wake"] = wake
+        data["runs"] = list(data.get("runs") or [])
     started = data.get("started_at")
     finished = data.get("finished_at")
     if data["status"] == "running" and started:
@@ -886,6 +904,397 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
         del runs[:-MAX_RUNS]
 
 
+# --------------------------------------------------------------- الاستماع
+_wake_cancel = threading.Event()
+_wake_process = {}
+_server_port = {"port": PORT}
+
+
+def _wake_say(line: str) -> None:
+    """سطر قصير: بيتعرض في الصفحة، وبيتكتب في wake.log."""
+    line = (line or "").strip()
+    if not line:
+        return
+    with _lock:
+        wake = _state.setdefault("wake", {})
+        lines = wake.setdefault("lines", [])
+        lines.append(line)
+        del lines[:-6]
+    log("wake: " + line)
+
+
+def _wake_set(status: str, message: str = "") -> None:
+    with _lock:
+        wake = _state.setdefault("wake", {})
+        wake["status"] = status
+        wake["message"] = message
+
+
+WAKE_LISTENER_SOURCE = r'''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# windows-use-wake-marker v1
+"""مستمع نداء الاسم: بيسمع «هي جارفس»، بيسجل اللي بعدها، بيحوّله نص،
+وبيبعت النص للمهمة في البرنامج.
+
+بيشتغل في عملية لوحده، والصفحة هي اللي بتشغّله وتوقفه. مخرجاته كلها سطور
+عربي قصيرة، والبرنامج بيحطها في wake.log ويعرضها في الصفحة.
+
+محتاج بايثون 3.12 (عشان onnxruntime).
+"""
+
+import argparse
+import io
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+import wave
+
+SAMPLE_RATE = 16000
+FRAME_SECONDS = 0.08
+FRAME = int(SAMPLE_RATE * FRAME_SECONDS)
+WAKE_THRESHOLD = 0.5
+SILENCE_SECONDS = 1.2
+MAX_SECONDS = 12.0
+MIN_SECONDS = 0.6
+WAKE_MODEL = "hey_jarvis"
+
+PROMPT = (
+    "اكتب الكلام اللي في التسجيل زي ما هو، بالعربي المصري، من غير أي شرح "
+    "ومن غير علامات. لو مفيش كلام مفهوم اكتب كلمة واحدة: فاضي"
+)
+
+
+def say(text: str) -> None:
+    print(text, flush=True)
+
+
+def listen_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--model", default="gemini-3.5-flash-lite")
+    return parser.parse_args()
+
+
+def post_task(port: int, text: str) -> None:
+    payload = json.dumps({"task": text}).encode("utf-8")
+    request = urllib.request.Request(
+        "http://127.0.0.1:%d/api/run" % port,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            response.read()
+        say("بعتت المهمة للبرنامج.")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 409:
+            say("فيه مهمة شغالة، فسبت دي.")
+        else:
+            say("البرنامج رفض المهمة (%s)." % exc.code)
+    except Exception:
+        say("مش قادر أوصل للبرنامج.")
+
+
+def wav_bytes(frames) -> bytes:
+    import numpy as np
+
+    audio = np.concatenate(frames) if frames else np.zeros(0, dtype=np.int16)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(SAMPLE_RATE)
+        handle.writeframes(audio.astype("<i2").tobytes())
+    return buffer.getvalue()
+
+
+def transcribe(api_key: str, model: str, data: bytes) -> str:
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model=model,
+        contents=[types.Part.from_bytes(data=data, mime_type="audio/wav"), PROMPT],
+    )
+    text = (getattr(response, "text", "") or "").strip()
+    return text.replace("فاضي", "").strip(" .،\n")
+
+
+def main() -> int:
+    args = listen_args()
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        say("مفيش مفتاح Gemini، فمش هقدر أسمع.")
+        return 2
+
+    try:
+        import numpy as np
+        import sounddevice as sd
+        from openwakeword.model import Model
+    except Exception as exc:
+        say("المكتبات مش متثبتة (%s)." % type(exc).__name__)
+        return 3
+
+    try:
+        detector = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
+    except Exception as exc:
+        say("موديل نداء الاسم مش راضي يتحمل (%s)." % type(exc).__name__)
+        return 4
+
+    try:
+        stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
+                                blocksize=FRAME)
+        stream.start()
+    except Exception as exc:
+        say("المايك مش راضي يشتغل (%s)." % type(exc).__name__)
+        return 5
+
+    say("بسمع… قول «هي جارفس» وبعدها طلبك.")
+
+    frames = []
+    speaking = False
+    silent_for = 0.0
+    recorded_for = 0.0
+    try:
+        while True:
+            block, overflowed = stream.read(FRAME)
+            block = np.asarray(block, dtype=np.int16).reshape(-1)
+            score = 0.0
+            try:
+                scores = detector.predict(block)
+                if isinstance(scores, dict) and scores:
+                    score = max(float(value) for value in scores.values())
+            except Exception:
+                score = 0.0
+
+            if not speaking:
+                if score >= WAKE_THRESHOLD:
+                    speaking = True
+                    frames = [block]
+                    silent_for = 0.0
+                    recorded_for = FRAME_SECONDS
+                    say("سمعت الاسم، بسجل…")
+                continue
+
+            frames.append(block)
+            recorded_for += FRAME_SECONDS
+            loudness = float(np.sqrt(np.mean(block.astype(np.float64) ** 2)))
+            if loudness < 350:
+                silent_for += FRAME_SECONDS
+            else:
+                silent_for = 0.0
+
+            done = (silent_for >= SILENCE_SECONDS and recorded_for >= MIN_SECONDS)
+            if done or recorded_for >= MAX_SECONDS:
+                speaking = False
+                if recorded_for < MIN_SECONDS:
+                    say("مفيش كلام، بسمع تاني.")
+                    continue
+                say("خلصت التسجيل، بحوّله نص…")
+                data = wav_bytes(frames)
+                frames = []
+                try:
+                    text = transcribe(api_key, args.model, data)
+                except Exception as exc:
+                    say("مقدرتش أحوّل التسجيل نص (%s)." % type(exc).__name__)
+                    continue
+                if not text:
+                    say("مسمعتش كلام واضح، بسمع تاني.")
+                    continue
+                say("فهمت: " + (text if len(text) <= 120 else text[:120] + "…"))
+                post_task(args.port, text)
+                say("بسمع تاني…")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            stream.stop()
+            stream.close()
+        except Exception:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+def _wake_python():
+    """أمر بايثون 3.12، أو None لو مش موجود (onnxruntime مالوش نسخة لأحدث)."""
+    if os.name != "nt":
+        return [sys.executable]
+    for command in (["py", "-3.12"], ["python3.12"], ["python"]):
+        try:
+            result = subprocess.run(
+                command + ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+                capture_output=True, text=True, timeout=25,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except Exception:
+            continue
+        if result.returncode == 0 and (result.stdout or "").strip() == "3.12":
+            return command
+    return None
+
+
+def _wake_write_listener() -> str:
+    """بتكتب كود المستمع جنب البرنامج من النسخة اللي جوه app.py نفسها.
+
+    بنكتبه كل مرة من الأول، عشان الملف اللي بيشتغل يبقى دايمًا نفس نسخة
+    البرنامج اللي زرار تحديث جابها، ومفيش ملف بيقدم لوحده.
+    """
+    try:
+        WAKE_DIR.mkdir(parents=True, exist_ok=True)
+        _write_atomic(WAKE_DIR / WAKE_SCRIPT, WAKE_LISTENER_SOURCE.encode("utf-8"))
+    except OSError:
+        return "مش قادر أكتب ملف الاستماع جنب البرنامج."
+    return ""
+
+
+def _wake_install(python) -> str:
+    """بتثبت المكتبات من غير حد أقصى للمحاولات. بترجع رسالة خطأ أو نص فاضي."""
+    attempt = 0
+    while True:
+        attempt += 1
+        if _wake_cancel.is_set():
+            return ""
+        if attempt == 1:
+            _wake_say("بثبّت المكتبات… أول مرة ممكن تاخد وقت.")
+        try:
+            result = subprocess.run(
+                python + ["-m", "pip", "install", "--upgrade",
+                          "--timeout", "120", "--retries", "10"] + list(WAKE_PACKAGES),
+                capture_output=True, text=True, timeout=7200,
+                creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            blob = ((result.stdout or "") + (result.stderr or "")).strip()
+            code = result.returncode
+        except Exception as exc:
+            blob = "%s: %s" % (type(exc).__name__, exc)
+            code = 1
+        if code == 0:
+            _wake_say("المكتبات اتثبتت.")
+            return ""
+        lowered = blob.lower()
+        if any(hint in lowered for hint in WAKE_FATAL):
+            return ("مكتبة onnxruntime مش ليها نسخة تنفع على البايثون اللي عندك. "
+                    "اتأكد إن Python 3.12 هو المتثبت وجرب تاني.")
+        last = ""
+        for line in reversed(blob.splitlines()):
+            if line.strip():
+                last = line.strip()[:150]
+                break
+        wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
+        _wake_say("لسه بحاول تثبيت المكتبات (محاولة %d). هستنى %d دقيقة وأجرب تاني. آخر خطأ: %s"
+                  % (attempt, max(1, wait // 60), last))
+        _wake_cancel.wait(wait)
+
+
+def _wake_pump(process) -> None:
+    """بتقرا مخرجات عملية الاستماع سطر سطر لحد ما تقف."""
+    try:
+        for line in process.stdout:
+            line = (line or "").strip()
+            if line:
+                _wake_say(line)
+    except Exception:
+        pass
+    try:
+        code = process.wait(timeout=5)
+    except Exception:
+        code = None
+    with _lock:
+        listening = (_state.get("wake") or {}).get("status") == "listening"
+    if listening:
+        _wake_set("stopped", "الاستماع وقف.")
+        _wake_say("الاستماع وقف.")
+
+
+def _wake_launch(python) -> None:
+    env = dict(os.environ)
+    keys = _read_keys()
+    if keys:
+        env["GEMINI_API_KEY"] = keys[0]
+    command = python + [str(WAKE_DIR / WAKE_SCRIPT), "--port", str(_server_port["port"]),
+                        "--model", MODEL]
+    try:
+        process = subprocess.Popen(
+            command, cwd=str(WAKE_DIR), env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception as exc:
+        message = "مش قادر أشغّل الاستماع (%s)." % type(exc).__name__
+        _wake_set("error", message)
+        _wake_say(message)
+        return
+    with _lock:
+        _wake_process["proc"] = process
+    _wake_set("listening")
+    _wake_say("الاستماع شغال.")
+    threading.Thread(target=_wake_pump, args=(process,), daemon=True).start()
+
+
+def _wake_run() -> None:
+    _wake_say("بجهّز ملف الاستماع…")
+    problem = _wake_write_listener()
+    if problem:
+        _wake_set("error", problem)
+        _wake_say(problem)
+        return
+    python = _wake_python()
+    if not python:
+        message = ("محتاج Python 3.12 على الجهاز عشان الاستماع يشتغل. "
+                   "ثبّته من python.org وبعدين دوس تاني.")
+        _wake_set("error", message)
+        _wake_say(message)
+        return
+    problem = _wake_install(python)
+    if problem:
+        _wake_set("error", problem)
+        _wake_say(problem)
+        return
+    if _wake_cancel.is_set():
+        _wake_set("stopped", "")
+        return
+    _wake_launch(python)
+
+
+def _wake_start() -> bool:
+    with _lock:
+        wake = _state.setdefault("wake", {})
+        if wake.get("status") in ("installing", "listening"):
+            return False
+        wake["status"] = "installing"
+        wake["message"] = ""
+        wake["lines"] = []
+    _wake_cancel.clear()
+    threading.Thread(target=_wake_run, daemon=True).start()
+    return True
+
+
+def _wake_stop() -> None:
+    """بتوقف العملية. التثبيت اللي شغال بيقف عند أول استنى بعده."""
+    _wake_cancel.set()
+    with _lock:
+        process = _wake_process.pop("proc", None)
+    if process is not None:
+        try:
+            process.terminate()
+        except Exception:
+            pass
+        try:
+            process.wait(timeout=5)
+        except Exception:
+            pass
+    _wake_set("stopped", "")
+    _wake_say("الاستماع وقف.")
+
+
 def _fetch_remote(name: str) -> bytes:
     """بينزّل ملف من آخر نسخة على جيتهاب."""
     url = RAW_BASE + name
@@ -1033,6 +1442,14 @@ class Handler(BaseHTTPRequestHandler):
             if not start_batch(tasks):
                 self._json(409, {"error": "فيه مهمة أو قائمة شغالة بالفعل. استنى تخلص الأول."})
                 return
+            self._json(200, snapshot())
+        elif path == "/api/wake/start":
+            if not _wake_start():
+                self._json(409, {"error": "الاستماع شغال بالفعل."})
+                return
+            self._json(200, snapshot())
+        elif path == "/api/wake/stop":
+            _wake_stop()
             self._json(200, snapshot())
         elif path == "/api/batch/stop":
             _batch_stop.set()
@@ -1197,6 +1614,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/quit":
             self._json(200, {"ok": True})
             log("quit requested from the page")
+            try:
+                _wake_stop()
+            except Exception:
+                pass
             threading.Thread(target=self.server.shutdown, daemon=True).start()
         elif path == "/api/recheck":
             _refresh_key_state()
@@ -1252,6 +1673,7 @@ def main() -> int:
         log("startup failed: could not bind a local port")
         return 1
 
+    _server_port["port"] = port
     url = "http://%s:%d/" % (HOST, port)
     print("windows-use GUI is running at: %s" % url)
     print("Leave this window open. Close it to stop the app.")
