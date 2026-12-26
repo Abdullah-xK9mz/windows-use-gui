@@ -249,6 +249,10 @@
   }
   .wakelines div{unicode-bidi:plaintext}
   .wakemsg{color:#7a2018;font-size:13px}
+  .wakepython{
+    margin-top:6px;font-size:11.5px;color:var(--muted);direction:ltr;
+    text-align:left;word-break:break-all;unicode-bidi:plaintext;
+  }
   .updatenote{
     margin:10px 2px 0;padding:8px 12px;border-radius:12px;font-size:13.5px;
     background:#eef7f6;border:1px solid #cfe6e3;color:var(--accent-dark);
@@ -413,6 +417,7 @@
       <button id="wakeStop" class="wakestop hidden" type="button">قف</button>
     </div>
     <div class="wakephrase">كلمة التنبيه: <b id="wakePhrase">Hey Jarvis</b></div>
+    <div id="wakePython" class="wakepython hidden"></div>
     <div id="wakeProg" class="wakeprog hidden"></div>
     <div id="wakeLines" class="wakelines hidden"></div>
   </div>
@@ -476,6 +481,7 @@
   var wakeProgEl = document.getElementById('wakeProg');
   var wakePhraseEl = document.getElementById('wakePhrase');
   var updateNoteEl = document.getElementById('updateNote');
+  var wakePythonEl = document.getElementById('wakePython');
   var logBarEl = document.getElementById('logBar');
   var clearLogBtn = document.getElementById('clearLog');
   var logConfirmEl = document.getElementById('logConfirm');
@@ -628,6 +634,8 @@
     wakeStateEl.classList.toggle('on', status === 'listening');
     wakeStateEl.classList.toggle('bad', status === 'error');
     wakePhraseEl.textContent = w.phrase || 'Hey Jarvis';
+    wakePythonEl.textContent = w.python ? ('بايثون: ' + w.python) : '';
+    wakePythonEl.classList.toggle('hidden', !w.python);
     wakeStopBtn.classList.toggle('hidden',
       !(status === 'listening' || status === 'installing' || status === 'preparing'));
 

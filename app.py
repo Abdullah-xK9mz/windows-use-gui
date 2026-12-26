@@ -483,6 +483,7 @@ _state = {
     "wake": {"status": "none", "message": "", "lines": [], "progress": None,
              "phrase": WAKE_PHRASE},
     "update": {"message": ""},
+    "wake_python": "",
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
     "run_id": 0,
     "batch_active": False,
@@ -1386,22 +1387,74 @@ if __name__ == "__main__":
 '''
 
 
+def _wake_python_has_pip(exe: str) -> bool:
+    try:
+        result = subprocess.run(
+            [exe, "-m", "pip", "--version"], capture_output=True, text=True,
+            timeout=40, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception:
+        return False
+    return result.returncode == 0
+
+
 def _wake_python():
-    """أمر بايثون 3.12، أو None لو مش موجود (onnxruntime مالوش نسخة لأحدث)."""
+    """مسار بايثون 3.12 الكامل، أو None لو مش موجود.
+
+    بنرجّع المسار الكامل مش اسم على PATH، عشان الفحص وpip والمستمع
+    يشتغلوا على نفس البايثون بالظبط. على جهاز فيه نسختين من 3.12 (نسخة
+    المتجر ونسخة python.org) الاسم على PATH ممكن يودّي لواحدة والتثبيت
+    يروح للتانية، وساعتها كل تثبيت "بينجح" والمستمع بيفضل يقول إن المكتبة
+    ناقصة.
+    """
     if os.name != "nt":
         return [sys.executable]
+    candidates = []
     for command in (["py", "-3.12"], ["python3.12"], ["python"]):
         try:
             result = subprocess.run(
-                command + ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
-                capture_output=True, text=True, timeout=25,
+                command + ["-c", "import sys; print(sys.version_info[0], sys.version_info[1], sys.executable, sep='|')"],
+                capture_output=True, text=True, timeout=25, encoding="utf-8", errors="replace",
                 creationflags=CREATE_NO_WINDOW,
             )
         except Exception:
             continue
-        if result.returncode == 0 and (result.stdout or "").strip() == "3.12":
-            return command
-    return None
+        line = (result.stdout or "").strip()
+        if result.returncode != 0 or line.count("|") != 2:
+            continue
+        major, minor, exe = [part.strip() for part in line.split("|")]
+        if (major, minor) != ("3", "12") or not exe or not os.path.exists(exe):
+            continue
+        candidates.append(exe)
+    if not candidates:
+        return None
+
+    def score(path):
+        low = path.lower()
+        store = "windowsapps" in low        # نسخة المتجر: بنفضّلها آخر حاجة
+        # اللي عنده pip الأول (من غيره مفيش تثبيت أصلاً)، وبعدين نسخة
+        # python.org قبل نسخة المتجر
+        return (0 if _wake_python_has_pip(path) else 1, 1 if store else 0, len(low))
+
+    return [sorted(dict.fromkeys(candidates), key=score)[0]]
+
+
+def _wake_note_python(exe: str) -> None:
+    """بنكتب مسار البايثون في السجل وفي الكارت، عشان يبقى واضح دايمًا."""
+    version = ""
+    try:
+        result = subprocess.run(
+            [exe, "-c", "import sys; print(sys.version.split()[0])"],
+            capture_output=True, text=True, timeout=25, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        version = (result.stdout or "").strip()
+    except Exception:
+        pass
+    log("wake: interpreter %s (%s)" % (exe, version or "?"))
+    with _lock:
+        _state.setdefault("wake", {})["python"] = exe
 
 
 def _wake_write_listener() -> str:
@@ -2073,6 +2126,8 @@ def _wake_supervisor() -> None:
             _wake_say(problem)
             return
         python = _wake_python()
+        if python:
+            _wake_note_python(python[0])
         if not python:
             message = ("محتاج Python 3.12 على الجهاز عشان الاستماع يشتغل. "
                        "ثبّته من python.org، والبرنامج هيشغّل الاستماع لوحده بعدها.")
@@ -2099,6 +2154,16 @@ def _wake_supervisor() -> None:
             _wake_ready["ok"] = True
         if _wake_cancel.is_set():
             break
+        # فحص أخير بنفس البايثون اللي هنشغّل بيه، قبل ما نقول إننا جاهزين
+        _wake_ready["ok"] = False
+        if not _wake_installed(python):
+            wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
+            _wake_say("المكتبات مش مظبوطة على البايثون اللي هنشغّل بيه (%s). هستنى وأجرب تاني."
+                      % python[0])
+            if _wake_cancel.wait(wait):
+                break
+            continue
+        _wake_ready["ok"] = True
         _wake_set("preparing")
         process = _wake_launch(python)
         if process is None:
