@@ -298,6 +298,11 @@
   }
   .status .canceltask:hover{background:#fdeeee}
   .status .canceltask:disabled{opacity:.55;cursor:default}
+  .card-heard{
+    margin-top:6px;font-size:13px;color:var(--muted);unicode-bidi:plaintext;
+    background:#f6f8f9;border:1px solid var(--line);border-radius:9px;
+    padding:5px 9px;
+  }
   .log{margin-top:18px;display:flex;flex-direction:column;gap:12px}
   .card{
     background:var(--card);
@@ -547,7 +552,7 @@
     }
   }
 
-  function addCard(task, answer, error, seconds, detail) {
+  function addCard(task, answer, error, seconds, detail, heard) {
     var card = document.createElement('div');
     card.className = 'card';
 
@@ -558,6 +563,13 @@
     q.textContent = shown.length > 220 ? shown.slice(0, 220) + '…' : shown;
     q.title = shown.length > 220 ? shown : '';
     card.appendChild(q);
+
+    if (heard) {
+      var h = document.createElement('div');
+      h.className = 'card-heard';
+      h.textContent = 'سمعتك بتقول: ' + heard;
+      card.appendChild(h);
+    }
 
     if (error) {
       var e = document.createElement('div');
@@ -828,27 +840,57 @@
     (s.runs || []).forEach(function (run) {
       if (run.id > lastRunId) {
         lastRunId = run.id;
-        addCard(run.task, run.answer, run.error, run.elapsed, run.detail);
+        addCard(run.task, run.answer, run.error, run.elapsed, run.detail, run.heard);
       }
     });
   }
 
   var bootTries = 0;
+  var offlineTries = 0;
+
+  // لو النسخة الجديدة فتحت على بورت تاني (لأن القديمة كانت لسه بتقفل)،
+  // بنلاقيها ونروحلها بدل ما الصفحة تفضل تقول مش شغال.
+  function tryOtherPorts() {
+    var ports = [8766, 8767, 8768];
+    var here = location.port;
+    ports = ports.filter(function (p) { return String(p) !== String(here); });
+    (function next(i) {
+      if (i >= ports.length) return;
+      fetch('http://127.0.0.1:' + ports[i] + '/api/state', {cache: 'no-store'})
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (data && data.status) {
+            location.replace('http://127.0.0.1:' + ports[i] + '/');
+          } else {
+            next(i + 1);
+          }
+        })
+        .catch(function () { next(i + 1); });
+    })(0);
+  }
+
   function refresh() {
     fetch('/api/state', {cache: 'no-store'})
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (s) {
         if (!s) throw new Error('no state');
         bootTries = 0;
+        offlineTries = 0;
         applyState(s);
       })
       .catch(function () {
-        // السيرفر لسه بيفتح: بنحاول تاني بسرعة بدل ما نستنى ثانية كاملة
-        if (bootTries < 60) {
-          bootTries += 1;
-          bootNoteEl.classList.remove('hidden');
-          setTimeout(refresh, 250);
+        // البرنامج بيتحدّث أو بيفتح: بنفضل نحاول على طول. قبل كده كنا
+        // بنوقف بعد 15 ثانية، وده اللي كان بيخلّي الصفحة تقول "مش شغال"
+        // وهو شغال.
+        offlineTries += 1;
+        bootNoteEl.textContent = offlineTries > 4
+          ? 'البرنامج بيتحدّث أو بيفتح… الصفحة هترجع لوحدها.'
+          : 'بستنى البرنامج…';
+        bootNoteEl.classList.remove('hidden');
+        if (offlineTries === 8 || offlineTries === 40) {
+          tryOtherPorts();
         }
+        setTimeout(refresh, offlineTries < 20 ? 250 : 1000);
       });
   }
 
