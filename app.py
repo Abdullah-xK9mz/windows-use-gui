@@ -276,11 +276,9 @@ WAKE_CHUNK = 262144
 UPDATE_FILES = ("app.py", "index.html")
 UPDATE_TIMEOUT = 20
 
-MISSING_PACKAGE_MSG = (
-    "أداة windows-use مش متثبتة على الجهاز.\n"
-    "افتح PowerShell واكتب الأمر ده:\n"
-    "python -m pip install windows-use"
-)
+# windows-use اختيارية: كل الأوامر السريعة والأمر الواحد في cmd شغالين من غيرها.
+# المهام اللي بتدوس جوه البرامج بس هي اللي محتاجاها.
+MISSING_PACKAGE_MSG = "المهام اللي بتدوس جوه البرامج محتاجة أداة زيادة."
 
 MISSING_KEY_MSG = (
     "مفتاح Gemini مش متسجل.\n"
@@ -512,6 +510,9 @@ _state = {
     "approval": {"pending": None, "mode": "ask"},
     "session": {"open": False, "at": 0},
     "startup": False,
+    "pkg": {"running": False, "lines": [], "message": "", "done": False,
+            "progress": None},
+    "pkg_missing": [],
     "update": {"message": ""},
     "wake_python": "",
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
@@ -604,6 +605,14 @@ def _key_hint(key: str) -> str:
 
 def _refresh_key_state() -> None:
     keys = _read_keys()
+    missing = _missing_tools()
+    with _lock:
+        _state["pkg_missing"] = missing
+    for module, pkg in INSTALL_PACKAGES:
+        if pkg in missing:
+            other = _other_python_has(module)
+            if other:
+                log("install: %s is installed on %s only" % (pkg, other))
     setup_error, needs_key, tool_error = check_setup()
     signature = _keys_signature(keys)
     with _lock:
@@ -763,17 +772,146 @@ def _make_llm(model: str = MODEL, key: str = "", thinking=NO_THINKING):
     return create_llm(PROVIDER, model)
 
 
+# ------------------------------------------------ تثبيت الحزم من جوه البرنامج
+# أي حزمة ناقصة بتتثبت بزرار واحد من الصفحة (أو لوحدها أول ما البرنامج يقوم)،
+# على نفس البايثون اللي شغال، بأسطر تقدّم وإعادة محاولة عند قطع النت.
+INSTALL_PACKAGES = (("windows_use", "windows-use"), ("google.genai", "google-genai"))
+_install_lock = threading.Lock()
+
+
+def _module_present(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:
+        return False
+
+
+def _missing_tools():
+    """أسماء الحزم اللي البرنامج محتاجها ومش موجودة على البايثون اللي شغال."""
+    return [pkg for module, pkg in INSTALL_PACKAGES if not _module_present(module)]
+
+
+def _other_python_has(module: str) -> str:
+    """هل الحزمة متثبتة على بايثون تاني غير اللي شغال؟ (بيرجع مساره أو نص فاضي)."""
+    if os.name != "nt":
+        return ""
+    saved = _wake_python_saved()
+    if not saved:
+        return ""
+    exe = saved[-1]
+    if os.path.normcase(os.path.abspath(exe)) == os.path.normcase(
+            os.path.abspath(sys.executable or "")):
+        return ""
+    try:
+        result = subprocess.run([exe, "-c", "import %s" % module.split(".")[0]],
+                                capture_output=True, timeout=25,
+                                creationflags=CREATE_NO_WINDOW)
+    except Exception:
+        return ""
+    return exe if result.returncode == 0 else ""
+
+
+def _pkg_say(line: str) -> None:
+    with _lock:
+        pkg = _state.setdefault("pkg", {})
+        lines = pkg.setdefault("lines", [])
+        lines.append(line)
+        del lines[:-12]
+    log("install: " + line)
+
+
+def _pkg_state(**kwargs) -> None:
+    with _lock:
+        pkg = _state.setdefault("pkg", {})
+        pkg.update(kwargs)
+
+
+def _pip_install(packages, tries: int = 3) -> tuple:
+    """بتثبت حزم بـpip على بايثون البرنامج. بترجع (نجح؟، آخر خطأ)."""
+    python = sys.executable or "python"
+    command = [python, "-m", "pip", "install", "--upgrade", "--no-input",
+               "--disable-pip-version-check", "--progress-bar", "off"] + list(packages)
+    _pkg_say("هثبت: %s" % ", ".join(packages))
+    last = ""
+    for attempt in range(1, tries + 1):
+        _pkg_say("محاولة %d من %d" % (attempt, tries))
+        try:
+            process = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True,
+                                       encoding="utf-8", errors="replace",
+                                       creationflags=CREATE_NO_WINDOW)
+        except Exception as exc:                   # noqa: BLE001
+            last = "%s: %s" % (type(exc).__name__, exc)
+            _pkg_say(last)
+        else:
+            for line in process.stdout or []:
+                line = (line or "").rstrip()
+                if line:
+                    _pkg_say(line[-200:])
+            code = process.wait()
+            if code == 0:
+                return True, ""
+            last = "pip خرج بكود %s" % code
+            _pkg_say(last)
+        if attempt < tries:
+            wait = 5 * attempt
+            _pkg_say("فشلت المحاولة، هجرب تاني بعد %d ثانية" % wait)
+            time.sleep(wait)
+    return False, last
+
+
+def _install_packages(packages) -> None:
+    """بتشتغل في الخلفية: تثبيت + إعادة فحص."""
+    with _install_lock:
+        _pkg_state(running=True, done=False, message="", lines=[], progress=None)
+        try:
+            ok, error = _pip_install(packages)
+            if ok:
+                names = dict(INSTALL_PACKAGES)
+                still = [pkg for pkg in packages
+                         if not _module_present(names.get(pkg, pkg.replace("-", "_")))]
+                if still:
+                    ok, error = False, "اتثبتت بس مش راجلة تتحمّل: %s" % ", ".join(still)
+        except Exception as exc:                   # noqa: BLE001
+            ok, error = False, "%s: %s" % (type(exc).__name__, exc)
+        if ok:
+            _pkg_say("خلص التثبيت")
+            _pkg_state(running=False, done=True, message="")
+            try:
+                _refresh_key_state()
+            except Exception as exc:               # noqa: BLE001
+                log("install: refresh failed (%s)" % exc)
+        else:
+            _pkg_say("فشل التثبيت: %s" % error)
+            _pkg_state(running=False, done=False,
+                       message="مقدرتش أثبت %s. السبب: %s"
+                               % (", ".join(packages), error or "مش معروف"))
+
+
+def _install_start(packages=None) -> bool:
+    """بتبدأ التثبيت في الخلفية. بترجع False لو فيه تثبيت شغال بالفعل."""
+    with _lock:
+        if (_state.get("pkg") or {}).get("running"):
+            return False
+    wanted = list(packages or _state.get("pkg_missing") or [])
+    if not wanted:
+        wanted = ["windows-use"]
+    threading.Thread(target=_install_packages, args=(wanted,), daemon=True).start()
+    return True
+
+
 def check_setup():
     """بترجع (خطأ يمنع الشغل، محتاج مفتاح؟، تحذير مش بيمنع).
 
     غياب أداة windows-use مش بيمنع الصفحة: الأوامر السريعة زي "افتح تيك توك"
     بتشتغل من غيرها، فبنحذّره بس. المفتاح هو اللي بيمنع فعلاً.
     """
-    try:
-        if importlib.util.find_spec("windows_use") is None:
-            return "", False, MISSING_PACKAGE_MSG
-    except Exception:
-        return "", False, MISSING_PACKAGE_MSG
+    present = _module_present("windows_use")
+    with _lock:
+        _state["tool_missing"] = not present
+    if not present:
+        # مش خطأ ومش تحذير: سطر هادي في الصفحة بس
+        return "", False, ""
 
     try:
         from windows_use.cli.setup import create_llm
@@ -813,6 +951,9 @@ def snapshot() -> dict:
     check = _voice_check_cache.get("data")
     if check:
         data["voice_check"] = check
+    data["pkg"] = dict(_state.get("pkg") or {})
+    data["pkg_missing"] = list(_state.get("pkg_missing") or [])
+    data["tool_missing"] = bool(_state.get("tool_missing"))
     return data
 
 
@@ -832,6 +973,7 @@ def _prepare_setup() -> None:
         with _lock:
             _state["preparing"] = False
         _setup_done.set()
+    # windows-use اختيارية: مابنثبتهاش لوحدنا. لو حب، بيدوس «ثبّتها».
 
 
 def _parse_batch(text: str):
@@ -1505,8 +1647,9 @@ def _plain_error(message: str, detail: str = ""):
                                     "timed out", "timeout", "ssl", "proxy", "unreachable")):
         return "مفيش نت أو الاتصال قطع. اتأكد من الإنترنت وجرب تاني.", detail or text
     if any(hint in low for hint in ("windows_use", "windows-use", "no module named")):
-        return ("الطلب ده محتاج جزء من البرنامج مش متثبت على الجهاز. "
-                "الأوامر البسيطة زي «افتح تيك توك» شغالة عادي."), detail or text
+        return ("الطلب ده محتاج أداة زيادة تتنزّل مرة واحدة (المهام اللي بتدوس جوه "
+                "البرامج). دوس «ثبّتها» تحت كارت الاستماع، أو قولّي طلب تاني "
+                "والأوامر البسيطة شغالة عادي."), detail or text
     if any(hint in low for hint in ("404", "not found", "model")):
         return "الموديل مش متاح على مفتاحك دلوقتي. جرب تاني بعد شوية.", detail or text
     return ("حصلت مشكلة ومقدرتش أنفّذ الطلب. جرّب تاني، ولو اتكررت ابعتلي "
@@ -5292,6 +5435,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(409, {"error": "فيه مهمة شغالة بالفعل. استنى تخلص الأول."})
                 return
             self._json(200, snapshot())
+        elif path == "/api/install":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            wanted = payload.get("packages") if isinstance(payload, dict) else None
+            if not isinstance(wanted, list) or not wanted:
+                wanted = None
+            if not _install_start(wanted):
+                self._json(409, {"error": "فيه تثبيت شغال بالفعل. استنى يخلص."})
+                return
+            self._json(200, snapshot())
+            return
         elif path == "/api/why":
             self._json(200, _voice_check(force=True))
         elif path == "/api/wake/start":

@@ -275,6 +275,9 @@
   .wakemeta{margin-top:6px;font-size:11.5px;color:var(--muted);unicode-bidi:plaintext}
   .wakehead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .waketitle{font-size:14.5px;font-weight:700}
+  .toolnote{font-size:12px;color:var(--muted);margin:6px 2px 0;display:flex;gap:6px;align-items:center}
+  .toolnote a{color:var(--accent);text-decoration:none}
+  .toolnote a:hover{text-decoration:underline}
   .whybtn{border:1px solid var(--line);background:#fff;color:var(--muted);border-radius:8px;padding:4px 8px;font-size:12px;cursor:pointer;font-family:inherit}
   .whybtn:hover{color:var(--ink);border-color:var(--accent)}
   .whyline{margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff6e6;border:1px solid #f2dcb3;color:#8a5b12;font-size:13px;line-height:1.7}
@@ -549,6 +552,10 @@
       <div id="wakeLines" class="wakelines hidden"></div>
     </details>
   </div>
+  <div id="toolNote" class="toolnote hidden">
+    <span>المهام اللي بتدوس جوه البرامج محتاجة أداة زيادة.</span>
+    <a href="#" id="toolInstall">ثبّتها</a>
+  </div>
   <div id="micNote" class="note hidden">المتصفح ده مش بيدعم الإدخال الصوتي. استخدم Edge أو Chrome، أو اكتب المهمة عادي.</div>
 
   <div id="status" class="status hidden">
@@ -614,6 +621,8 @@
   var batchMsgEl = document.getElementById('batchMsg');
   var batchNoteEl = document.getElementById('batchNote');
   var wakeStateEl = document.getElementById('wakeState');
+  var toolNoteEl = document.getElementById('toolNote');
+  var toolInstallEl = document.getElementById('toolInstall');
   var whyBtn = document.getElementById('whyBtn');
   var whyLineEl = document.getElementById('whyLine');
   var wakeStopBtn = document.getElementById('wakeStop');
@@ -912,10 +921,20 @@
     needsKey = !!s.needs_key;
 
     // تحذير (زي windows-use مش متثبت) بيظهر بس مش بيمنع الأوامر السريعة
-    var banner = s.fatal || setupError || toolError;
+    var pkg = s.pkg || {};
+    var installLines = (pkg.lines || []).slice(-6).join('\n');
+    var banner = s.fatal || setupError || toolError || '';
+    if (pkg.running) {
+      banner = (banner ? banner + '\n\n' : '') + 'بثبت الأداة دلوقتي…\n' + installLines;
+    } else if (pkg.message) {
+      banner = pkg.message + (installLines ? '\n\n' + installLines : '');
+    }
     setupEl.classList.toggle('hidden', !banner);
     setupText.textContent = banner;
     setupEl.classList.toggle('warn', !setupError && !!toolError);
+    if (toolNoteEl) {
+      toolNoteEl.classList.toggle('hidden', !s.tool_missing || !!pkg.running);
+    }
 
     var showCard = needsKey || keyOpen;
     keyCardEl.classList.toggle('hidden', !showCard);
@@ -1281,6 +1300,33 @@
       }).catch(function () {
         whyBtn.disabled = false;
         toast('مقدرتش أفحص دلوقتي.');
+      });
+    });
+  }
+
+  var toolInstallBtn = toolInstallEl;
+  if (toolInstallBtn) {
+    toolInstallBtn.addEventListener('click', function (event) {
+      event.preventDefault();
+      toolInstallBtn.textContent = 'بثبت…';
+      toolInstallBtn.style.pointerEvents = 'none';
+      fetch('/api/install', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}'
+      }).then(function (r) { return r.json(); }).then(function (data) {
+        if (data && data.error) {
+          toolInstallBtn.textContent = 'ثبّتها';
+          toolInstallBtn.style.pointerEvents = '';
+          toast(data.error);
+          return;
+        }
+        toast('بثبت… هستنى لحد ما يخلص');
+        refresh();
+      }).catch(function () {
+        toolInstallBtn.textContent = 'ثبّتها';
+        toolInstallBtn.style.pointerEvents = '';
+        toast('مقدرتش أبدأ التثبيت.');
       });
     });
   }
