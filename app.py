@@ -1836,13 +1836,13 @@ FOLLOWUP_SECONDS = 10.0      # نافذة المتابعة: تقدر تكمل ك
 BUSY_WAIT_SECONDS = 40.0     # لو البرنامج لسه بينفّذ، نستنى الطلب يخلص
 FRAME = int(SAMPLE_RATE * FRAME_SECONDS)
 WAKE_THRESHOLD = 0.5
-SILENCE_SECONDS = 1.2
+SILENCE_SECONDS = 0.9
 MAX_SECONDS = 12.0
 MIN_SECONDS = 0.6
 
 # مدة الصوت اللي بنحتفظ بيه قبل ما نلقط كلمة التنبيه، عشان التسجيل
 # يبقى فيه الاسم والطلب كاملين من غير ما نستنى الموديل يخلص الجملة.
-PREROLL_SECONDS = 2.0
+PREROLL_SECONDS = 1.2
 
 
 def say(text: str) -> None:
@@ -2782,17 +2782,41 @@ def _wake_arabic_percent() -> int:
     return max(0, min(100, int(done * 100 / float(ARABIC_MODEL[3]))))
 
 
+# المستمع بيقول كلمة التنبيه اللي بيسمعها فعلًا؛ دي الحقيقة اللي الكارت
+# بيعرضها، مش نسبة التحميل.
+_wake_seen = {"phrase": ""}
+
+
+def _wake_note_phrase(line: str) -> None:
+    """لو السطر فيه كلمة التنبيه اللي المستمع بيسمعها، بناخدها زي ما هي."""
+    marker = "قول «"
+    if marker not in line:
+        return
+    phrase = line.split(marker, 1)[1].split("»", 1)[0].strip()
+    if not phrase:
+        return
+    _wake_seen["phrase"] = phrase
+    with _lock:
+        _state.setdefault("wake", {})["phrase"] = phrase
+
+
 def _wake_set_phrase() -> None:
     """الكارت بيقول كلمة التنبيه الشغالة دلوقتي، ونسبة العربي لو لسه بينزل."""
     ready = _arabic["ready"]
     percent = _wake_arabic_percent()
+    seen = _wake_seen["phrase"]
     with _lock:
         wake = _state.setdefault("wake", {})
         wake["arabic"] = ready
-        if ready:
+        if seen:
+            # المستمع شغال بكلمة معينة: الكارت بيقولها هي، مهما كانت نسبة التحميل
+            wake["phrase"] = seen
+        elif ready:
             wake["phrase"] = WAKE_PHRASE
         elif percent > 0:
-            wake["phrase"] = "%s (العربي بينزل %d%%)" % (WAKE_PHRASE_EN, percent)
+            # النسبة بتتعرض في شريط التحميل، مش جوه كلمة التنبيه: خلط العربي
+            # باللاتيني في سطر واحد كان بيبوّظ الشكل.
+            wake["phrase"] = WAKE_PHRASE_EN
         else:
             wake["phrase"] = WAKE_PHRASE_EN
 
@@ -3150,6 +3174,7 @@ def _wake_pump(process) -> None:
             if line.startswith("@@timing@@"):
                 _wake_timing(line[len("@@timing@@"):])
                 continue
+            _wake_note_phrase(line)
             _wake_say(line)
     except Exception:
         pass
