@@ -211,6 +211,24 @@
   .batchpanel textarea{min-height:108px;font-size:15px}
   .batchactions{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
   .batchnote{color:var(--accent-dark);font-size:13.5px;margin-top:10px}
+  .preview{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    background:#fbfaf4;border:1px solid #eee3c4;border-radius:14px;
+    padding:10px 14px;font-size:13.5px;color:#6b5417;
+  }
+  .previewlabel{font-weight:700}
+  .previewcmd{
+    flex:1 1 240px;direction:ltr;text-align:left;unicode-bidi:plaintext;
+    font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;
+    background:#fff;border:1px solid #eee3c4;border-radius:8px;
+    padding:4px 8px;word-break:break-all;
+  }
+  .previewleft{font-variant-numeric:tabular-nums;color:#8a6d1f}
+  .previewstop{
+    background:#fff;border:1px solid #e3d3a6;color:#7a5c12;border-radius:10px;
+    padding:6px 12px;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;
+  }
+  .previewstop:hover{background:#fdf6e3}
   .wakecard{
     background:var(--card);border:1px solid var(--line);border-radius:16px;
     padding:14px 16px;
@@ -455,6 +473,13 @@
   </section>
   <div id="batchNote" class="batchnote hidden"></div>
 
+  <div id="preview" class="preview hidden">
+    <span class="previewlabel">هيعمل</span>
+    <code id="previewCmd" class="previewcmd"></code>
+    <span id="previewLeft" class="previewleft"></span>
+    <button id="previewStop" class="previewstop" type="button">لأ، وقف</button>
+  </div>
+
   <div id="wakeCard" class="wakecard">
     <div class="wakehead">
       <span class="waketitle">الاستماع بالصوت</span>
@@ -540,6 +565,9 @@
   var wakeStopBtn = document.getElementById('wakeStop');
   var wakeRetryBtn = document.getElementById('wakeRetry');
   var wakeLinesEl = document.getElementById('wakeLines');
+  var previewEl = document.getElementById('preview');
+  var previewCmdEl = document.getElementById('previewCmd');
+  var previewLeftEl = document.getElementById('previewLeft');
   var wakeLastEl = document.getElementById('wakeLast');
   var wakeMoreEl = document.getElementById('wakeMore');
   var wakeProgEl = document.getElementById('wakeProg');
@@ -870,6 +898,17 @@
     }
     sendBtn.disabled = !!setupError || running;
 
+    // «هيعمل: …» قبل التنفيذ، والعدّاد بيقول فاضل كام ثانية
+    var preview = s.preview && s.preview.command ? s.preview : null;
+    if (preview) {
+      previewCmdEl.textContent = preview.command;
+      var left = Math.max(0, Math.ceil((preview.until || 0) - Date.now() / 1000));
+      previewLeftEl.textContent = left ? 'بعد ' + left + ' ثانية' : 'دلوقتي';
+      previewEl.classList.remove('hidden');
+    } else {
+      previewEl.classList.add('hidden');
+    }
+
     if (batchActive) {
       batchNoteEl.textContent = 'المهمة ' + (s.batch_index || 0) + ' من ' + (s.batch_total || 0);
       batchNoteEl.classList.remove('hidden');
@@ -1031,6 +1070,22 @@
       showBatchMsg('مش قادر أوصل للبرنامج. اتأكد إنه لسه شغال.');
     });
   });
+
+  function askCancel() {
+    if (!running && !(previewEl && !previewEl.classList.contains('hidden'))) return;
+    fetch('/api/cancel', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}'
+    }).catch(function () {}).then(function () { refresh(); });
+  }
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      askCancel();
+    }
+  });
+  document.getElementById('previewStop').addEventListener('click', askCancel);
 
   cancelBtn.addEventListener('click', function () {
     cancelBtn.disabled = true;
