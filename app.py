@@ -832,7 +832,8 @@ def _pip_install(packages, tries: int = 3) -> tuple:
     python = sys.executable or "python"
     command = [python, "-m", "pip", "install", "--upgrade", "--no-input",
                "--disable-pip-version-check", "--progress-bar", "off"] + list(packages)
-    _pkg_say("هثبت: %s" % ", ".join(packages))
+    log("install: %s with python %s" % (", ".join(packages), sys.version.split()[0]))
+    _pkg_say("هثبت: %s على بايثون %s" % (", ".join(packages), sys.version.split()[0]))
     last = ""
     for attempt in range(1, tries + 1):
         _pkg_say("محاولة %d من %d" % (attempt, tries))
@@ -864,7 +865,8 @@ def _pip_install(packages, tries: int = 3) -> tuple:
 def _install_packages(packages) -> None:
     """بتشتغل في الخلفية: تثبيت + إعادة فحص."""
     with _install_lock:
-        _pkg_state(running=True, done=False, message="", lines=[], progress=None)
+        _pkg_state(running=True, done=False, message="", lines=[], progress=None,
+                   started_at=time.time())
         try:
             ok, error = _pip_install(packages)
             if ok:
@@ -1491,6 +1493,259 @@ def _fast_open_app(target: str, name: str) -> str:
         return "مقدرتش أفتح %s (%s)." % (name, type(exc).__name__)
 
 
+# ------------------------------------------ فتح أي برنامج مثبت على الجهاز
+# «افتح تطبيق واتساب» مش محتاج أي أداة زيادة ولا موديل: بندوّر على الاسم في
+# اختصارات قائمة ابدأ، وفي بروتوكولات ويندوز المسجّلة (whatsapp: وأمثالها)، وفي
+# تطبيقات المتجر، وبعدين بنشغّله. مفيش قائمة ثابتة: أي برنامج متثبت بيتعرف.
+APP_WORDS = ("تطبيق", "تطبيقات", "برنامج", "برامج", "ابليكيشن", "ابلكيشن",
+             "app", "apps", "الجهاز", "جهاز", "الكمبيوتر", "كمبيوتر",
+             "بتاع الجهاز", "المثبت", "المتثبت", "عندي",
+             "من غير المتصفح", "مش من المتصفح")
+APP_SKIP = ("لي", "ليا", "ل", "من", "على", "علي", "في", "عن", "لو", "سمحت",
+            "فضلك", "بسرعة", "دلوقتي", "حالا", "بقى", "كده", "يا", "عم",
+            "اسطي", "باشا", "هو", "اللي", "بس")
+APP_VERBS = ("افتح", "فتح", "شغل", "وريني", "روح", "ادخل", "هات", "خود")
+# أسماء عربي -> الاسم اللي بيتكتب بيه في الويندوز
+APP_ALIASES = {
+    "واتساب": ("whatsapp",), "وتساب": ("whatsapp",), "واتس اب": ("whatsapp",),
+    "تليجرام": ("telegram",), "تلجرام": ("telegram",), "تيليجرام": ("telegram",),
+    "تليجرام ديسكتوب": ("telegram",),
+    "سبوتيفاي": ("spotify",), "سبوتيفي": ("spotify",),
+    "ديسكورد": ("discord",), "دسكورد": ("discord",),
+    "سلاك": ("slack",), "زوم": ("zoom",), "تيمز": ("teams", "msteams"),
+    "سكايب": ("skype",), "ستيم": ("steam",), "في ال سي": ("vlc",),
+    "نوشن": ("notion",), "اوبس": ("obs",), "فيجما": ("figma",),
+    "في اس كود": ("code", "visual studio code"), "كود": ("visual studio code",),
+    "انكي": ("anki",), "جيم بار": ("game bar",), "اكس بوكس": ("xbox",),
+}
+_app_index = {"at": 0.0, "links": [], "protocols": [], "start": []}
+_app_lock = threading.Lock()
+_APP_INDEX_TTL = 900
+
+
+def _start_menu_dirs():
+    roots = []
+    for env in ("ProgramData", "APPDATA"):
+        base = os.environ.get(env)
+        if base:
+            roots.append(Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
+    return [root for root in roots if root.exists()]
+
+
+def _scan_shortcuts():
+    """اختصارات قائمة ابدأ: (اسم موحّد، الاسم الظاهر، المسار)."""
+    rows = []
+    for root in _start_menu_dirs():
+        try:
+            for path in root.rglob("*.lnk"):
+                rows.append((_fast_norm(path.stem), path.stem, str(path)))
+        except Exception as exc:                   # noqa: BLE001
+            log("app index: shortcut scan failed (%s)" % type(exc).__name__)
+    return rows
+
+
+def _scan_protocols():
+    """بروتوكولات ويندوز المسجّلة (whatsapp:, telegram:, spotify: ...)."""
+    if os.name != "nt":
+        return []
+    try:
+        import winreg
+    except Exception:                              # noqa: BLE001
+        return []
+    found = []
+    for hive in (winreg.HKEY_CLASSES_ROOT, winreg.HKEY_CURRENT_USER):
+        base = "" if hive == winreg.HKEY_CLASSES_ROOT else "Software\\Classes"
+        try:
+            with winreg.OpenKey(hive, base) as root:
+                count = winreg.QueryInfoKey(root)[0]
+        except Exception:                          # noqa: BLE001
+            continue
+        for index in range(min(count, 4000)):
+            try:
+                name = winreg.EnumKey(root, index)
+            except OSError:
+                break
+            if not name or name.startswith((".", "{")) or ":" in name:
+                continue
+            try:
+                with winreg.OpenKey(root, name) as key:
+                    winreg.QueryValueEx(key, "URL Protocol")
+            except Exception:                      # noqa: BLE001
+                continue
+            found.append(_fast_norm(name))
+    return found
+
+
+def _scan_start_apps():
+    """قائمة ابدأ الكاملة (بتشمل تطبيقات المتجر) بـPowerShell."""
+    ok, out = _fast_ps("Get-StartApps | ConvertTo-Json -Compress", timeout=40)
+    out = (out or "").strip()
+    if not ok or not out:
+        return []
+    positions = [pos for pos in (out.find("["), out.find("{")) if pos >= 0]
+    if not positions:
+        return []
+    try:
+        data = json.loads(out[min(positions):])
+    except Exception:                              # noqa: BLE001
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    rows = []
+    for row in data or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("Name") or "").strip()
+        appid = str(row.get("AppID") or "").strip()
+        if name and appid:
+            rows.append((_fast_norm(name), name, appid))
+    return rows
+
+
+def _app_index_get(refresh: bool = False) -> dict:
+    """فهرس البرامج المثبتة، بيتقرا مرة وبيتخزن (كل ربع ساعة بيتجدد)."""
+    now = time.time()
+    with _app_lock:
+        cached = dict(_app_index)
+    if not refresh and cached["at"] and now - cached["at"] < _APP_INDEX_TTL:
+        return cached
+    links = _scan_shortcuts()
+    protocols = _scan_protocols()
+    start = cached.get("start") or []
+    if refresh or not start:
+        start = _scan_start_apps()
+    fresh = {"at": now, "links": links, "protocols": protocols, "start": start}
+    with _app_lock:
+        _app_index.update(fresh)
+    log("app index: %d shortcuts, %d protocols, %d start apps"
+        % (len(links), len(protocols), len(start)))
+    return fresh
+
+
+def _app_index_warm() -> None:
+    """بنبني الفهرس في الخلفية أول ما البرنامج يقوم، عشان أول طلب يبقى فوري."""
+    if os.name != "nt":
+        return
+    try:
+        _app_index_get()
+    except Exception as exc:                       # noqa: BLE001
+        log("app index warm failed: %s" % type(exc).__name__)
+
+
+def _app_query(text: str) -> str:
+    """اسم البرنامج اللي في الجملة، بعد شيل الفعل وكلام الحشو."""
+    words = []
+    for word in (text or "").split():
+        if word in APP_VERBS or word in APP_SKIP:
+            continue
+        if word in APP_WORDS:
+            continue
+        if word.startswith("ال") and word[2:] in APP_WORDS:
+            continue
+        words.append(word)
+    return " ".join(words).strip()
+
+
+def _app_terms(name: str):
+    """كل الصيغ اللي ندوّر بيها: الاسم زي ما هو، ومن غير «ال»، والأسماء اللاتينية."""
+    name = _fast_norm(name)
+    terms = []
+    for variant in (name, name[2:] if name.startswith("ال") else "",
+                    ("ال" + name) if name and not name.startswith("ال") else ""):
+        variant = variant.strip()
+        if not variant:
+            continue
+        if variant not in terms:
+            terms.append(variant)
+        for alias in APP_ALIASES.get(variant, ()):
+            if alias not in terms:
+                terms.append(alias)
+    return terms
+
+
+def _match_app(rows, term: str):
+    """أقرب سطر في الفهرس للاسم: مطابق، وبعده بيبدأ بالاسم، وبعده فيه الاسم."""
+    if not term or len(term) < 3:
+        return None
+    best = None
+    best_score = 0
+    for row in rows:
+        name = row[0]
+        if name == term:
+            return row
+        if name.startswith(term) or term.startswith(name):
+            score = 3
+        elif term in name:
+            score = 2
+        elif len(name) >= 4 and name in term:
+            score = 1
+        else:
+            continue
+        if score > best_score:
+            best, best_score = row, score
+    return best
+
+
+def _match_protocol(protocols, term: str):
+    """بروتوكول مسجّل يطابق الاسم (zoom -> zoommtg، teams -> msteams)."""
+    if not term or len(term) < 3:
+        return ""
+    for proto in protocols:
+        if proto == term:
+            return proto
+    best = ""
+    for proto in protocols:
+        if proto.startswith(term) or (len(proto) >= 4 and term.startswith(proto)):
+            return proto
+        if len(term) >= 4 and term in proto and (not best or len(proto) < len(best)):
+            best = proto          # teams -> msteams، code -> vscode
+    return best
+
+
+def _launch_app(kind: str, value: str, name: str) -> str:
+    """بيشغّل برنامج ويرجع رسالة جاهزة، أو نص فاضي لو فشل."""
+    try:
+        if kind == "aumid":
+            # تطبيقات المتجر: explorer بيفتحها من الـAppID بتاعها
+            subprocess.run(["explorer.exe", "shell:AppsFolder\\" + value],
+                           capture_output=True, timeout=25,
+                           creationflags=CREATE_NO_WINDOW)
+            return "بفتح %s." % name
+        os.startfile(value)                        # اختصار أو بروتوكول
+        return "فتحت %s." % name
+    except Exception as exc:                       # noqa: BLE001
+        log("open app: %s (%s) failed - %s: %s"
+            % (value, kind, type(exc).__name__, exc))
+        return ""
+
+
+def _open_installed(name: str):
+    """بيدوّر على برنامج مثبت بالاسم ويفتحه. بيرجع الرد أو None لو ملقاش."""
+    if os.name != "nt" or not name:
+        return None
+    index = _app_index_get()
+    for term in _app_terms(name):
+        hit = _match_app(index["links"], term)
+        if hit:
+            message = _launch_app("path", hit[2], hit[1])
+            if message:
+                log("open app: %r -> shortcut %s" % (name, hit[1]))
+                return message
+        hit = _match_app(index["start"], term)
+        if hit:
+            message = _launch_app("aumid", hit[2], hit[1])
+            if message:
+                log("open app: %r -> start app %s" % (name, hit[1]))
+                return message
+        proto = _match_protocol(index["protocols"], term)
+        if proto:
+            message = _launch_app("uri", proto + ":", term)
+            if message:
+                log("open app: %r -> protocol %s:" % (name, proto))
+                return message
+    return None
+
+
 def _fast_close_app(process: str, name: str) -> str:
     """بتقفل برنامج مفتوح (أو أي متصفح من المتصفحات المعروفة)."""
     if os.name != "nt":
@@ -2049,6 +2304,14 @@ def _fast_command(text: str):
 
     # 2) فتح موقع أو برنامج (قبل الصوت، عشان "افتح يوتيوب وشغل حاجة صوت"
     #    تفتح يوتيوب مش تعلّي الصوت). لو الكلام كله اسم الموقع بس، بيتفتح كمان.
+    #    البرامج المثبتة بتتقدّم على المواقع: «افتح واتساب» بيفتح البرنامج لو
+    #    متثبت، ولو مش متثبت بيفتح الويب زي الأول.
+    opening = any(word in norm for word in ("افتح", "فتح", "شغل", "وريني", "روح", "ادخل"))
+    wanted = _app_query(norm) if opening else ""
+    if wanted:
+        answer = _open_installed(wanted)
+        if answer:
+            return answer
     for row in FAST_SITES:
         if _fast_norm(row[0]) == norm:
             return _fast_open_site(row[2], row[1])
@@ -2056,7 +2319,7 @@ def _fast_command(text: str):
         if _fast_norm(row[0]) == norm:
             return _fast_open_app(row[2], row[1])
     # «افتح المتصفح على تيك توك» مش أمر بسيط، بس اسم الموقع فيه: بنكمّل للموديل
-    if any(word in norm for word in ("افتح", "فتح", "شغل", "وريني", "روح", "ادخل")):
+    if opening:
         row = _fast_find(FAST_SITES, norm)
         if row and _fast_pure(norm, _fast_norm(row[0])):
             return _fast_open_site(row[2], row[1])
@@ -2069,6 +2332,10 @@ def _fast_command(text: str):
             if not url.startswith("http"):
                 url = "https://" + url
             return _fast_open_site(url, link.group(1))
+    # طلب فتح برنامج بالاسم ومالقيناه متثبت: بنقولها صريحة بدل ما نروح للموديل
+    if wanted and any(word in norm for word in APP_WORDS):
+        return ("مش لاقي برنامج مثبت اسمه «%s» على الجهاز. جرّب تقول اسمه زي ما هو "
+                "مكتوب في قائمة ابدأ." % wanted)
 
     # 3) سطح المكتب (قبل أي حاجة تانية، عشان "خرج لسطح المكتب" مش تتحسب فتح)
     if any(word in norm for word in DESKTOP_WORDS):
@@ -2093,12 +2360,72 @@ def _fast_command(text: str):
 ARABIC = re.compile(r"[\u0600-\u06ff]")
 
 
-def _plain_error(message: str, detail: str = ""):
-    """بترجع (رسالة عربي قصيرة للمستخدم، التفاصيل التقنية).
+# كل حاجة ممكن توصل للصفحة تحت «تفاصيل تقنية» بتعدي من هنا الأول: مفيش أي
+# أثر بايثون خام (traceback أو ModuleNotFoundError) بيتعرض للمستخدم.
+PY_ERROR_NAMES = ("modulenotfounderror", "importerror", "attributeerror", "typeerror",
+                  "keyerror", "valueerror", "runtimeerror", "oserror",
+                  "filenotfounderror", "permissionerror", "timeouterror",
+                  "connectionerror", "jsondecodeerror", "unicodedataerror",
+                  "subprocesserror", "calledprocesserror")
+# كل اسم خطأ بايثون -> جملة عربي قصيرة، من غير أي مصطلح تقني
+PY_ERROR_MEANINGS = (
+    ("connectionerror", "الاتصال بالنت قطع في النص"),
+    ("timeouterror", "الطلب خد وقت أطول من المسموح"),
+    ("permissionerror", "مفيش صلاحية للوصول للحاجة دي"),
+    ("filenotfounderror", "الملف أو المجلد مش موجود"),
+    ("jsondecodeerror", "الرد اللي رجع مش مفهوم"),
+    ("importerror", "مكتبة ناقصة على الجهاز"),
+    ("attributeerror", "حصل خطأ برمجي في التنفيذ"),
+    ("typeerror", "حصل خطأ برمجي في التنفيذ"),
+    ("keyerror", "حصل خطأ برمجي في التنفيذ"),
+    ("valueerror", "حصل خطأ برمجي في التنفيذ"),
+    ("runtimeerror", "حصل خطأ برمجي في التنفيذ"),
+    ("oserror", "حصل خطأ في النظام"),
+)
 
-    أي خطأ جاي من المكتبات أو من الشبكة بيتحوّل لجملة واحدة مفيدة، والنص
-    التقني بيتخزن في "تفاصيل تقنية" اللي بتتفتح بالزرار، مش في وشه.
+
+def _safe_detail(text: str) -> str:
+    """تفاصيل قصيرة ومقروءة، من غير كود بايثون خام."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    module = re.search(r"no module named ['\"]?([\w.]+)", raw, re.I)
+    if module:
+        return "مكتبة ناقصة على الجهاز: %s" % module.group(1)
+    low = raw.lower()
+    if "traceback (most recent call last)" in low:
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        raw = lines[-1] if lines else ""
+        low = raw.lower()
+    lines = [line for line in raw.splitlines()
+             if not line.strip().startswith(("File \"", "File '", "at ", "0x"))]
+    raw = " ".join(" ".join(lines).split())
+    if not raw:
+        return ""
+    for name, meaning in PY_ERROR_MEANINGS:
+        if name in low:
+            return meaning
+    return _shorten(raw, 300)
+
+
+def _looks_python(text: str) -> bool:
+    low = (text or "").lower()
+    return ("traceback (most recent call last)" in low or "no module named" in low
+            or any(name in low for name in PY_ERROR_NAMES))
+
+
+def _plain_error(message: str, detail: str = ""):
+    """(رسالة عربي قصيرة للمستخدم، تفاصيل آمنة للعرض).
+
+    أي خطأ جاي من المكتبات أو من الشبكة بيتحوّل لجملة واحدة مفيدة، والتفاصيل
+    بتتختصر وبتتشال منها أي أثر بايثون خام قبل ما توصل للصفحة.
     """
+    text, raw = _plain_error_text(message, detail)
+    return text, _safe_detail(raw)
+
+
+def _plain_error_text(message: str, detail: str = ""):
+    """النسخة اللي بتختار الجملة العربية بس (من غير أي تختيير للتفاصيل)."""
     text = (message or "").strip()
     if not text:
         return "", detail
@@ -2118,8 +2445,7 @@ def _plain_error(message: str, detail: str = ""):
         return "مفيش نت أو الاتصال قطع. اتأكد من الإنترنت وجرب تاني.", detail or text
     if any(hint in low for hint in ("windows_use", "windows-use", "no module named")):
         return ("الطلب ده محتاج أداة زيادة تتنزّل مرة واحدة (المهام اللي بتدوس جوه "
-                "البرامج). دوس «ثبّتها» تحت كارت الاستماع، أو قولّي طلب تاني "
-                "والأوامر البسيطة شغالة عادي."), detail or text
+                "البرامج). دوس «نزّل الأداة» تحت كارت الاستماع."), ""
     if any(hint in low for hint in ("404", "not found", "model")):
         return "الموديل مش متاح على مفتاحك دلوقتي. جرب تاني بعد شوية.", detail or text
     return ("حصلت مشكلة ومقدرتش أنفّذ الطلب. جرّب تاني، ولو اتكررت ابعتلي "
@@ -2167,6 +2493,11 @@ def _finish_run(answer: str, error: str, detail: str, gen=None, heard: str = "")
         log("dropped the result of a cancelled run")
         return
     if error:
+        error, detail = _plain_error(error, detail)
+    else:
+        detail = _safe_detail(detail)
+    if error and _looks_python(error):
+        # أي خطأ بايثون خام مايوصلش للصفحة زي ما هو
         error, detail = _plain_error(error, detail)
     with _lock:
         _state["slow"] = ""       # علامة "هتاخد وقت" بتتشال مع نهاية المهمة
@@ -6345,6 +6676,7 @@ def main() -> int:
     # كل حاجة تقيلة بتشتغل في الخلفية بعد ما السيرفر بقى شغال، والصفحة
     # بتفتح على طول وبتحدّث نفسها لوحدها وهي بتجهّز.
     threading.Thread(target=_prepare_setup, daemon=True).start()
+    threading.Thread(target=_app_index_warm, daemon=True).start()
     if not _state.get("fatal"):
         threading.Thread(target=_wake_autostart, daemon=True).start()
         if VOICE:
