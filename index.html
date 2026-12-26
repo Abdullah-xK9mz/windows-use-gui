@@ -256,6 +256,8 @@
   }
   .waketiming{margin-top:4px;font-size:11.5px;color:var(--muted);unicode-bidi:plaintext}
   .wakestate.follow{background:#e8f4f2;border-color:#b9dcd7;color:var(--accent-dark);font-weight:700}
+  .slownote{margin:10px 0 0;padding:9px 12px;border-radius:10px;background:#fff6e6;
+    border:1px solid #f2dcb3;color:#8a5b12;font-size:12.5px;unicode-bidi:plaintext}
   .updatenote{
     margin:10px 2px 0;padding:8px 12px;border-radius:12px;font-size:13.5px;
     background:#eef7f6;border:1px solid #cfe6e3;color:var(--accent-dark);
@@ -432,6 +434,7 @@
     <span id="statusText" class="label">شغال…</span>
     <span id="elapsed" class="elapsed">0:00</span>
   </div>
+  <div id="slowNote" class="slownote hidden"></div>
 
   <div id="logBar" class="logbar hidden">
     <button id="clearLog" class="logclear" type="button">مسح السجل</button>
@@ -456,6 +459,7 @@
   var micBtn = document.getElementById('mic');
   var micNote = document.getElementById('micNote');
   var statusEl = document.getElementById('status');
+  var slowNoteEl = document.getElementById('slowNote');
   var statusText = document.getElementById('statusText');
   var elapsedEl = document.getElementById('elapsed');
   var logEl = document.getElementById('log');
@@ -752,6 +756,9 @@
     updateAddButton();
     if (needsKey && !keyNewEl.childElementCount) makeInputRow();
 
+    var slow = s.slow || '';
+    slowNoteEl.textContent = slow;
+    slowNoteEl.classList.toggle('hidden', !slow);
     if (running) {
       statusEl.classList.remove('hidden');
       var t = s.task || '';

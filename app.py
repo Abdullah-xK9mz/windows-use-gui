@@ -77,6 +77,10 @@ RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/mai
 WAKE_DIR = BASE_DIR / "windows-use-wake"
 WAKE_LOG = BASE_DIR / "wake.log"
 WAKE_SCRIPT = "wake_listener.py"
+# البايثون اللي اشتغل عليه الفحص بنجاح بيتحفظ في الملف ده جنب app.py، وبعدها
+# بنستخدمه هو دايمًا عشان أي نسخة جديدة من البرنامج ما تنقّلش المكتبات على
+# بايثون تاني. الملف مش بيتنزّل من جيتهاب ومش بيتكتب من التحديث.
+WAKE_PY_FILE = "wake_python.txt"
 # نداء الاسم: موديل جاهز مجاني من openwakeword، شغال من غير إنترنت.
 WAKE_MODEL = "hey_jarvis"
 WAKE_PHRASE = "Hey Jarvis"
@@ -1257,8 +1261,121 @@ def _run_task(task: str, mode: str, model: str, thinking=NO_THINKING) -> None:
         log("fast path: %r -> %s" % (task[:80], fast_answer[:120]))
         _finish_run(fast_answer, "", "")
         return
+    planned, needs_loop, plan_error = _run_planned(task)
+    if planned is not None:
+        _finish_run(planned, "", "")
+        return
+    if needs_loop:
+        with _lock:
+            _state["slow"] = ("المهمة دي محتاجة خطوات كتير، فهتاخد وقت أطول من العادة.")
+    else:
+        log("planner fell back to the tool loop: %s" % (plan_error or "")[:200])
     answer, error, detail = _run_model_task(task, mode, model, thinking)
+    with _lock:
+        _state["slow"] = ""
     _finish_run(answer, error, detail)
+
+
+# --------------------------------------- الموديل مرة واحدة: بيطلع الأمر وننفذه
+# الموديل مش بيدير الجهاز هنا: بنسأله سؤال واحد، بيرجّع سطر أمر واحد في cmd،
+# وإحنا بننفذه على طول ونعرض النتيجة. لو الطلب محتاج خطوات كتير أو يشوف الشاشة
+# بيرجّع MULTI، وساعتها بس بنروح للأداة القديمة (لوب)، وبنقول في الكارت إن
+# المهمة دي هتاخد وقت.
+PLAN_PROMPT = (
+    "أنت بتنفذ طلب على ويندوز 11. الطلب: %s\n\n"
+    "لو الطلب بيتنفذ بأمر واحد في cmd أو PowerShell، اكتب الأمر في سطر واحد لوحده، "
+    "من غير شرح ومن غير علامات اقتباس زايدة.\n"
+    "لو الطلب محتاج أكتر من خطوة، أو محتاج حد يشوف الشاشة أو يكتب في برنامج، اكتب كلمة واحدة: MULTI\n"
+    "متكتبش أي حاجة تانية."
+)
+
+# أوامر بتضيّع الجهاز: مش بننفذها حتى لو الموديل طلبها.
+PLAN_BLOCKED = ("format ", "format.com", "diskpart", "bcdedit", "vssadmin",
+                "del /s /q c:", "del /s /q %systemroot%", "rd /s /q c:",
+                "rmdir /s /q c:", "cipher /w", "reg delete hklm\\sam")
+
+
+def _plan_command(task: str):
+    """نداء موديل واحد. بترجع (الأمر، احتاج خطوات كتير، رسالة الخطأ)."""
+    keys = _read_keys()
+    if not keys:
+        return "", False, MISSING_KEY_MSG
+    last_error = ""
+    for key in keys:
+        for model in _model_chain(RUN_MODEL):
+            try:
+                from google import genai
+
+                client = genai.Client(api_key=key)
+                response = client.models.generate_content(
+                    model=model, contents=PLAN_PROMPT % task)
+                text = (getattr(response, "text", "") or "").strip()
+            except Exception as exc:
+                last_error = "%s: %s" % (type(exc).__name__, exc)
+                log("planner failed on %s (%s)" % (model, last_error[:160]))
+                if _is_quota_error(last_error) or _is_model_error(last_error):
+                    continue
+                return "", False, last_error
+            line = ""
+            for candidate in text.splitlines():
+                candidate = candidate.strip().strip("`").strip()
+                if candidate:
+                    line = candidate
+                    break
+            if not line:
+                return "", False, "الموديل رجع رد فاضي."
+            if "multi" in line.lower()[:40]:
+                return "", True, ""
+            return line, False, ""
+    return "", False, last_error or "مفيش موديل رد."
+
+
+def _plan_is_blocked(command: str) -> bool:
+    lowered = " " + (command or "").lower().replace("  ", " ") + " "
+    return any(piece in lowered for piece in PLAN_BLOCKED)
+
+
+def _run_command(command: str, timeout: float = 90.0):
+    """بينفذ أمر واحد في cmd ويرجّع (نجح، الخرج)."""
+    try:
+        result = subprocess.run(["cmd", "/c", command], capture_output=True,
+                                timeout=timeout, creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return False, "الأمر خد وقت أطول من المسموح، وقفته."
+    except Exception as exc:
+        return False, "مقدرتش أنفذ الأمر (%s)." % type(exc).__name__
+    out = (result.stdout or b"").decode("utf-8", "replace").strip()
+    err = (result.stderr or b"").decode("utf-8", "replace").strip()
+    text = (out + ("\n" + err if err else "")).strip()
+    return result.returncode == 0, text
+
+
+def _shorten(text: str, limit: int = 700) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…"
+
+
+def _run_planned(task: str):
+    """(الرد، محتاج لوب، الخطأ): بنحاول أمر واحد قبل أي حاجة تانية."""
+    command, needs_loop, error = _plan_command(task)
+    if needs_loop:
+        return None, True, ""
+    if error or not command:
+        return None, False, error or "مش قادر أحدد الأمر."
+    if _plan_is_blocked(command):
+        return "الأمر اللي طلع خطر على الجهاز، فمش هنفذه: %s" % _shorten(command, 160), False, ""
+    started = time.time()
+    ok, output = _run_command(command)
+    took = max(0.0, time.time() - started)
+    log("planned command (%s, %.1fs): %s" % ("ok" if ok else "failed", took, command[:160]))
+    head = "نفّذت: %s" % _shorten(command, 200)
+    if output:
+        head += "\n\n" + _shorten(output)
+    if not ok:
+        head = "الأمر ما نجحش: %s\n\n%s" % (_shorten(command, 200), _shorten(output, 500))
+    return head, False, ""
 
 
 def _run_model_task(task: str, mode: str, model: str, thinking=NO_THINKING):
@@ -1704,6 +1821,59 @@ def _wake_python_has_pip(exe: str) -> bool:
     return result.returncode == 0
 
 
+def _wake_python_version(exe: str) -> str:
+    try:
+        result = subprocess.run(
+            [exe, "-c", "import sys; print(sys.version.split()[0])"],
+            capture_output=True, text=True, timeout=25, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception:
+        return ""
+    return (result.stdout or "").strip()
+
+
+def _wake_py_path():
+    """مكان ملف البايثون المحفوظ: جنب app.py نفسه."""
+    return BASE_DIR / WAKE_PY_FILE
+
+
+def _wake_python_saved():
+    """البايثون اللي اتسجل قبل كده، لو لسه موجود و3.12."""
+    try:
+        path = _wake_py_path().read_text(encoding="utf-8").strip().splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    if not path:
+        return None
+    if not os.path.isfile(path):
+        log("wake: saved interpreter %s is gone, choosing again" % path)
+        return None
+    version = _wake_python_version(path)
+    if not version.startswith("3.12"):
+        log("wake: saved interpreter %s reports %s, choosing again" % (path, version or "nothing"))
+        return None
+    log("wake: using the saved interpreter %s (%s)" % (path, version))
+    return [path]
+
+
+def _wake_save_python(exe: str) -> None:
+    """بنسجّل البايثون اللي اشتغل، عشان مايتغيرش في تحديث جاي."""
+    if not exe or os.name != "nt":
+        return
+    try:
+        target = _wake_py_path()
+        saved = ""
+        if target.is_file():
+            saved = target.read_text(encoding="utf-8").strip()
+        if saved == exe:
+            return
+        target.write_text(exe + "\n", encoding="utf-8")
+        log("wake: saved interpreter %s" % exe)
+    except OSError as exc:
+        log("wake: could not save the interpreter (%s)" % exc)
+
+
 def _wake_python():
     """مسار بايثون 3.12 الكامل، أو None لو مش موجود.
 
@@ -1715,6 +1885,9 @@ def _wake_python():
     """
     if os.name != "nt":
         return [sys.executable]
+    saved = _wake_python_saved()
+    if saved:
+        return saved
     candidates = []
     for command in (["py", "-3.12"], ["python3.12"], ["python"]):
         try:
@@ -2502,6 +2675,7 @@ def _wake_supervisor(gen: int = 0) -> None:
                 break
             continue
         _wake_ready["ok"] = True
+        _wake_save_python(python[0])
         _wake_set("preparing")
         process = _wake_launch(python)
         if process is None:
