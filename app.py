@@ -903,7 +903,385 @@ def _install_start(packages=None) -> bool:
     return True
 
 
+# ------------------------------------------------ تعطيل مايكروسوفت إيدج
+# إيدج جزء من ويندوز ومش بيتشال، فبنمنع إنه يفتح خالص:
+#   1) مدخل في Image File Execution Options بيحوّل أي محاولة لتشغيل msedge.exe
+#      لسكربت صغير بيقول جملة عربي ويفتح المتصفح التاني.
+#   2) بنشيل اختصاراته من سطح المكتب وقائمة ابدأ وشريط المهام (مع نسخة احتياطية).
+#   3) بنوقف خدمات تحديث إيدج عشان مايصلّحش نفسه.
+# مفيش أي ملف من ملفات إيدج بيتلمس، وWebView2 مابيتأثرش (المنع على msedge.exe بس).
+EDGE_DIRNAME = "windows-use-edge-block"
+EDGE_IFEO = (r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+             r"\msedge.exe")
+EDGE_SERVICES = ("edgeupdate", "edgeupdatem", "MicrosoftEdgeElevationService")
+_edge_lock = threading.Lock()
+_edge_cache = {"at": 0.0, "data": {}}
+
+# السكربت اللي بيتنفذ بدل إيدج. WSH بيقرا UTF-16، فبينكتب بيه عشان العربي يبان.
+_EDGE_VBS = r'''Option Explicit
+' windows-use: بيتنفذ بدل إيدج لما حد يحاول يفتحه
+Dim shell, fso, paths, i, chrome, prog, url, msg
+Set shell = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+On Error Resume Next
+msg = "مايكروسوفت إيدج متوقف على الجهاز ده." & vbCrLf & _
+      "هفتحلك المتصفح التاني."
+shell.Popup msg, 4, "windows-use", 64
+url = "https://www.google.com/"
+chrome = ""
+paths = Array( _
+  shell.ExpandEnvironmentStrings("%ProgramFiles%") & "\Google\Chrome\Application\chrome.exe", _
+  shell.ExpandEnvironmentStrings("%ProgramFiles(x86)%") & "\Google\Chrome\Application\chrome.exe", _
+  shell.ExpandEnvironmentStrings("%LocalAppData%") & "\Google\Chrome\Application\chrome.exe")
+For i = 0 To UBound(paths)
+  If fso.FileExists(paths(i)) Then
+    chrome = paths(i)
+  End If
+Next
+prog = ""
+prog = shell.RegRead("HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice\ProgId")
+If InStr(LCase(prog), "edge") > 0 Then
+  If chrome <> "" Then
+    shell.Run """" & chrome & """ """ & url & """", 1, False
+  Else
+    shell.Popup "مفيش متصفح تاني متثبت. نزّل كروم أو فايرفوكس الأول.", 8, "windows-use", 48
+  End If
+Else
+  shell.Run url, 1, False
+End If
+'''
+
+# الشغل اللي محتاج أدمِن: بيتنفذ في نافذة موافقة واحدة، وبيكتب نتيجته في ملف.
+_EDGE_PS1 = r'''param([string]$Action = "block")
+$ErrorActionPreference = "Continue"
+$root = Join-Path $env:LOCALAPPDATA "windows-use-edge-block"
+$result = Join-Path $root "result.json"
+$logPath = Join-Path $root "edge.log"
+$manifestPath = Join-Path $root "manifest.json"
+$backupDir = Join-Path $root "backup"
+$ifeo = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\msedge.exe"
+$vbs = Join-Path $root "edge_block.vbs"
+$services = @("edgeupdate", "edgeupdatem", "MicrosoftEdgeElevationService")
+
+New-Item -ItemType Directory -Force -Path $root | Out-Null
+
+function Say([string]$text) {
+  try { Add-Content -Path $logPath -Value ((Get-Date -Format "HH:mm:ss") + "  " + $text) -Encoding UTF8 } catch {}
+}
+
+function Finish([bool]$ok, [string]$message) {
+  $payload = @{ ok = $ok; message = $message } | ConvertTo-Json -Compress
+  try { Set-Content -Path $result -Value $payload -Encoding UTF8 } catch {}
+  Say ("done: " + $message)
+  exit 0
+}
+
+function Get-EdgeShortcuts {
+  $found = @()
+  $folders = @(
+    (Join-Path $env:USERPROFILE "Desktop"),
+    (Join-Path $env:PUBLIC "Desktop"),
+    (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"),
+    (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs"),
+    (Join-Path $env:APPDATA "Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
+  )
+  $wsh = New-Object -ComObject WScript.Shell
+  foreach ($folder in $folders) {
+    if (-not (Test-Path -LiteralPath $folder)) { continue }
+    $files = @()
+    try { $files = Get-ChildItem -LiteralPath $folder -Filter *.lnk -Recurse -ErrorAction SilentlyContinue } catch { $files = @() }
+    foreach ($file in $files) {
+      $target = ""
+      try { $target = $wsh.CreateShortcut($file.FullName).TargetPath } catch { $target = "" }
+      if ($target) {
+        if ($target.ToLower().EndsWith("msedge.exe")) {
+          if ($found -notcontains $file.FullName) { $found += $file.FullName }
+          continue
+        }
+      }
+      if ($file.Name -like "*Edge*") {
+        if ($found -notcontains $file.FullName) { $found += $file.FullName }
+      }
+    }
+  }
+  return $found
+}
+
+function Restart-Taskbar {
+  $auto = 1
+  try {
+    $value = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name AutoRestartShell -ErrorAction SilentlyContinue).AutoRestartShell
+    if ($value -ne $null) { $auto = [int]$value }
+  } catch { $auto = 1 }
+  if ($auto -eq 1) {
+    try { Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Say "اتعمل ترتيب لشريط المهام" } catch {}
+  }
+}
+
+trap { Finish $false ("حصل خطأ: " + $_.Exception.Message) }
+
+if ($Action -eq "block") {
+  Say "بدء تعطيل إيدج"
+  $manifest = @{ ifeo_existed = $false; ifeo_debugger = ""; services = @{}; shortcuts = @() }
+
+  if (Test-Path $ifeo) {
+    $manifest.ifeo_existed = $true
+    try { $manifest.ifeo_debugger = [string](Get-ItemProperty -Path $ifeo -Name Debugger -ErrorAction SilentlyContinue).Debugger } catch {}
+  } else {
+    New-Item -Path $ifeo -Force | Out-Null
+  }
+  $wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
+  Set-ItemProperty -Path $ifeo -Name Debugger -Value ('"' + $wscript + '" "' + $vbs + '"') -Type String
+  Say "اتقفل تشغيل msedge.exe"
+
+  foreach ($name in $services) {
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
+    if (-not (Test-Path $key)) { continue }
+    try {
+      $start = (Get-ItemProperty -Path $key -Name Start -ErrorAction SilentlyContinue).Start
+      if ($start -ne $null) { $manifest.services[$name] = [int]$start }
+    } catch {}
+    try { Stop-Service -Name $name -Force -ErrorAction SilentlyContinue } catch {}
+    try { Set-ItemProperty -Path $key -Name Start -Value 4 -Type DWord } catch {}
+    Say ("اتوقف خدمة " + $name)
+  }
+
+  New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+  $index = 0
+  $pins = $false
+  foreach ($path in (Get-EdgeShortcuts)) {
+    $index = $index + 1
+    $target = Join-Path $backupDir ("" + $index + "-" + (Split-Path -Leaf $path))
+    try {
+      Move-Item -LiteralPath $path -Destination $target -Force
+      $manifest.shortcuts += @{ from = $path; to = $target }
+      if ($path -like "*User Pinned*") { $pins = $true }
+      Say ("اتشال اختصار: " + $path)
+    } catch { Say ("مقدرتش أشيل: " + $path) }
+  }
+  $manifest | ConvertTo-Json -Depth 6 | Set-Content -Path $manifestPath -Encoding UTF8
+  if ($pins) { Restart-Taskbar }
+  Finish $true "إيدج اتوقف. أي لينك هيفتح في المتصفح التاني، والرجوع بكلمة واحدة."
+}
+else {
+  Say "بدء رجوع إيدج"
+  $manifest = $null
+  if (Test-Path $manifestPath) {
+    try { $manifest = Get-Content -Path $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $manifest = $null }
+  }
+
+  if (Test-Path $ifeo) {
+    $previous = ""
+    if ($manifest -and $manifest.ifeo_existed) { $previous = [string]$manifest.ifeo_debugger }
+    if ($previous) {
+      Set-ItemProperty -Path $ifeo -Name Debugger -Value $previous -Type String
+    } else {
+      Remove-ItemProperty -Path $ifeo -Name Debugger -ErrorAction SilentlyContinue
+      if (-not ($manifest -and $manifest.ifeo_existed)) {
+        Remove-Item -Path $ifeo -Recurse -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+  Say "اتفك منع تشغيل msedge.exe"
+
+  foreach ($name in $services) {
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
+    if (-not (Test-Path $key)) { continue }
+    $start = 3
+    if ($name -eq "edgeupdate") { $start = 2 }
+    try {
+      if ($manifest -and $manifest.services) {
+        $names = @($manifest.services.PSObject.Properties.Name)
+        if ($names -contains $name) { $start = [int]$manifest.services.$name }
+      }
+    } catch {}
+    try { Set-ItemProperty -Path $key -Name Start -Value $start -Type DWord } catch {}
+    try { Start-Service -Name $name -ErrorAction SilentlyContinue } catch {}
+    Say ("رجع خدمة " + $name)
+  }
+
+  $pins = $false
+  if ($manifest -and $manifest.shortcuts) {
+    foreach ($row in $manifest.shortcuts) {
+      try {
+        if (Test-Path -LiteralPath $row.to) {
+          $parent = Split-Path -Parent $row.from
+          if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+          Move-Item -LiteralPath $row.to -Destination $row.from -Force
+          if ($row.from -like "*User Pinned*") { $pins = $true }
+          Say ("رجع اختصار: " + $row.from)
+        }
+      } catch { Say ("مقدرتش أرجّع: " + $row.from) }
+    }
+  }
+  try { Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue } catch {}
+  if ($pins) { Restart-Taskbar }
+  Finish $true "إيدج رجع زي ما كان."
+}
+'''
+
+
+def _edge_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA")
+    if base:
+        return Path(base) / EDGE_DIRNAME
+    return BASE_DIR / EDGE_DIRNAME
+
+
+def _edge_write_scripts():
+    """بيكتب سكربت المنع والسكربت اللي محتاج أدمِن، ويرجع مساراتهم."""
+    folder = _edge_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    vbs = folder / "edge_block.vbs"
+    ps1 = folder / "edge.ps1"
+    vbs.write_bytes(_EDGE_VBS.encode("utf-16"))     # WSH بيقرا UTF-16 بالـBOM
+    ps1.write_bytes(_EDGE_PS1.encode("utf-8-sig"))  # PowerShell محتاج BOM للعربي
+    return ps1, vbs
+
+
+def _edge_registry_status(force: bool = False) -> dict:
+    """حالة إيدج على الجهاز، من غير ما نطلب أدمِن (قراءة بس)."""
+    now = time.time()
+    if not force and _edge_cache["at"] and now - _edge_cache["at"] < 5:
+        return dict(_edge_cache["data"])
+    data = {"known": False, "blocked": False, "debugger": "", "disabled": 0}
+    if os.name == "nt":
+        try:
+            import winreg
+
+            data["known"] = True
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, EDGE_IFEO) as key:
+                    value, _kind = winreg.QueryValueEx(key, "Debugger")
+                    data["debugger"] = str(value or "")
+            except Exception:                      # noqa: BLE001
+                data["debugger"] = ""
+            data["blocked"] = "edge_block.vbs" in data["debugger"].lower()
+            disabled = 0
+            for name in EDGE_SERVICES:
+                try:
+                    with winreg.OpenKey(
+                            winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Services\%s" % name) as key:
+                        start, _kind = winreg.QueryValueEx(key, "Start")
+                        if int(start) == 4:
+                            disabled += 1
+                except Exception:                  # noqa: BLE001
+                    continue
+            data["disabled"] = disabled
+        except Exception as exc:                   # noqa: BLE001
+            log("edge: status check failed (%s)" % type(exc).__name__)
+    _edge_cache["at"] = now
+    _edge_cache["data"] = dict(data)
+    return data
+
+
+def _edge_say(line: str) -> None:
+    line = (line or "").strip()
+    if not line:
+        return
+    with _lock:
+        edge = _state.setdefault("edge", {})
+        lines = edge.setdefault("lines", [])
+        lines.append(line)
+        del lines[:-8]
+    log("edge: " + line)
+
+
+def _edge_finish(ok: bool, message: str) -> None:
+    status = _edge_registry_status(force=True)
+    with _lock:
+        edge = _state.setdefault("edge", {})
+        edge.update(running=False, ok=bool(ok), message=(message or ""),
+                    blocked=bool(status.get("blocked")),
+                    disabled=int(status.get("disabled") or 0), action="")
+    log("edge: finished ok=%s %s" % (ok, (message or "")[:200]))
+
+
+def _edge_log_tail(path: Path, seen: int) -> int:
+    """بينقل سطور سكربت الأدمِن للصفحة أول بأول."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return seen
+    for line in lines[seen:]:
+        line = line.strip()
+        if line:
+            _edge_say(line)
+    return len(lines)
+
+
+def _edge_run(action: str) -> None:
+    """بيشغّل سكربت الأدمِن وينتظر نتيجته."""
+    folder = _edge_dir()
+    result_file = folder / "result.json"
+    log_file = folder / "edge.log"
+    try:
+        if os.name != "nt":
+            _edge_finish(False, "ده بيشتغل على ويندوز بس.")
+            return
+        try:
+            _edge_write_scripts()
+        except Exception as exc:                   # noqa: BLE001
+            _edge_finish(False, "مقدرتش أجهّز ملفات الشغل (%s)." % type(exc).__name__)
+            return
+        for stale in (result_file, log_file):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        _edge_say("هتطلعلك نافذة موافقة (أدمِن). دوس «نعم».")
+        command = (
+            "Start-Process -FilePath 'powershell' -Verb RunAs -ArgumentList "
+            "'-NoProfile','-ExecutionPolicy','Bypass','-File','%s','-Action','%s'"
+            % (str(folder / "edge.ps1"), action))
+        try:
+            started = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-Command", command],
+                capture_output=True, text=True, timeout=120, encoding="utf-8",
+                errors="replace", creationflags=CREATE_NO_WINDOW)
+        except Exception as exc:                   # noqa: BLE001
+            _edge_finish(False, "مقدرتش أفتح نافذة الأدمِن (%s)." % type(exc).__name__)
+            return
+        output = ((started.stdout or "") + (started.stderr or "")).strip()
+        if output:
+            log("edge: launcher said %s" % output[:300])
+        if "cancel" in output.lower() or "1223" in output:
+            _edge_finish(False, "اتلغت العملية: لازم توافق على نافذة الأدمِن عشان الحاجة دي تتغير.")
+            return
+        seen = 0
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            seen = _edge_log_tail(log_file, seen)
+            if result_file.exists():
+                try:
+                    payload = json.loads(result_file.read_text(encoding="utf-8-sig") or "{}")
+                except Exception:                  # noqa: BLE001
+                    payload = {}
+                _edge_finish(bool(payload.get("ok")), str(payload.get("message") or ""))
+                return
+            time.sleep(0.4)
+        _edge_finish(False, "العملية خدت وقت أطول من المتوقع. جرّب تاني.")
+    except Exception as exc:                       # noqa: BLE001
+        log("edge: run failed - %s: %s" % (type(exc).__name__, exc))
+        _edge_finish(False, "حصلت مشكلة ومقدرتش أكمّل (%s)." % type(exc).__name__)
+
+
+def _edge_start(action: str) -> bool:
+    """بيبدأ التعطيل أو الرجوع في الخلفية. False لو فيه عملية شغالة."""
+    action = "unblock" if action == "unblock" else "block"
+    with _edge_lock:
+        if (_state.get("edge") or {}).get("running"):
+            return False
+        _state["edge"] = {"running": True, "action": action, "message": "",
+                          "lines": [], "ok": None, "started_at": time.time()}
+    threading.Thread(target=_edge_run, args=(action,), daemon=True).start()
+    return True
+
+
 def check_setup():
+
     """بترجع (خطأ يمنع الشغل، محتاج مفتاح؟، تحذير مش بيمنع).
 
     غياب أداة windows-use مش بيمنع الصفحة: الأوامر السريعة زي "افتح تيك توك"
@@ -958,6 +1336,16 @@ def snapshot() -> dict:
     data["pkg_missing"] = list(_state.get("pkg_missing") or [])
     data["tool_missing"] = bool(_state.get("tool_missing"))
     data["voice"] = bool(VOICE)
+    edge = dict(_state.get("edge") or {})
+    status = _edge_registry_status()
+    edge.update(blocked=bool(status.get("blocked")),
+                disabled=int(status.get("disabled") or 0),
+                known=bool(status.get("known")))
+    edge.setdefault("running", False)
+    edge.setdefault("message", "")
+    edge.setdefault("lines", [])
+    data["edge"] = edge
+    data["windows"] = os.name == "nt"
     return data
 
 
@@ -6273,6 +6661,20 @@ class Handler(BaseHTTPRequestHandler):
                 wanted = None
             if not _install_start(wanted):
                 self._json(409, {"error": "فيه تثبيت شغال بالفعل. استنى يخلص."})
+                return
+            self._json(200, snapshot())
+            return
+        elif path == "/api/edge":
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            action = str((payload or {}).get("action") or "").strip()
+            if action not in ("block", "unblock"):
+                self._json(400, {"error": "الطلب مش مفهوم."})
+                return
+            if not _edge_start(action):
+                self._json(409, {"error": "فيه عملية شغالة بالفعل. استنى تخلص."})
                 return
             self._json(200, snapshot())
             return

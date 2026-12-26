@@ -292,6 +292,15 @@
   @keyframes toolspin{to{transform:rotate(360deg)}}
   .toollines{margin-top:6px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--muted);white-space:pre-wrap;line-height:1.6;max-height:90px;overflow:hidden}
   .toolfail{margin-top:8px;font-size:12.5px;color:#7a2018;line-height:1.7}
+  .edgecard-btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .toolbtn.danger{background:#b3372b}
+  .toolbtn.danger:hover{background:#8f2a20}
+  .toolbtn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line)}
+  .toolbtn.ghost:hover{background:#f1f7f7}
+  .toolbtn.ghost[disabled]{background:#f4f6f6;color:#a9b6b6;border-color:#e3eaea}
+  .toolbtn.danger[disabled]{background:#e6cfcc;color:#fff;cursor:default}
+  .edgestate{font-size:12px;color:var(--muted);background:#f2f7f7;border:1px solid #e0ecec;border-radius:999px;padding:2px 10px;white-space:nowrap}
+  .edgestate.off{background:#fbeeee;border-color:#eccfcf;color:#7a2018}
   .whybtn{border:1px solid var(--line);background:#fff;color:var(--muted);border-radius:8px;padding:4px 8px;font-size:12px;cursor:pointer;font-family:inherit}
   .whybtn:hover{color:var(--ink);border-color:var(--accent)}
   .whyline{margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff6e6;border:1px solid #f2dcb3;color:#8a5b12;font-size:13px;line-height:1.7}
@@ -576,6 +585,19 @@
     <div id="toolLines" class="toollines hidden"></div>
     <div id="toolFail" class="toolfail hidden"></div>
   </div>
+  <div id="edgeCard" class="toolcard hidden">
+    <div class="toolcard-top">
+      <span class="toolcard-title">مايكروسوفت إيدج</span>
+      <span id="edgeState" class="edgestate">شغال عادي</span>
+    </div>
+    <div class="toolcard-why">لو عطّلته مش هيفتح خالص: أي لينك أو اختصار بتاعه هيوديك على المتصفح التاني، كأنه مش متثبت. مفيش أي ملف من ملفات إيدج بيتمسح، والرجوع بكلمة واحدة.</div>
+    <div class="edgecard-btns">
+      <button id="edgeBlock" class="toolbtn danger" type="button">عطّل إيدج</button>
+      <button id="edgeUnblock" class="toolbtn ghost" type="button">رجّع إيدج</button>
+    </div>
+    <div id="edgeLines" class="toollines hidden"></div>
+    <div id="edgeMsg" class="toolfail hidden"></div>
+  </div>
   <div id="speechBar" class="speechbar hidden">
     <span class="speechdot"></span>
     <span id="speechState">بسمعك…</span>
@@ -817,6 +839,12 @@
   var toolProgTextEl = document.getElementById('toolProgText');
   var toolLinesEl = document.getElementById('toolLines');
   var toolFailEl = document.getElementById('toolFail');
+  var edgeCardEl = document.getElementById('edgeCard');
+  var edgeStateEl = document.getElementById('edgeState');
+  var edgeBlockBtn = document.getElementById('edgeBlock');
+  var edgeUnblockBtn = document.getElementById('edgeUnblock');
+  var edgeLinesEl = document.getElementById('edgeLines');
+  var edgeMsgEl = document.getElementById('edgeMsg');
   var whyBtn = document.getElementById('whyBtn');
   var whyLineEl = document.getElementById('whyLine');
   var wakeStopBtn = document.getElementById('wakeStop');
@@ -875,6 +903,75 @@
       keyMsgEl.textContent = '';
       keyMsgEl.classList.add('hidden');
     }
+  }
+
+  // كارت إيدج: زرارين، واحد يعطّله وواحد يرجّعه، والحالة باينة فوقهم
+  function updateEdgeCard(s) {
+    if (!edgeCardEl) return;
+    var edge = s.edge || {};
+    edgeCardEl.classList.toggle('hidden', !s.windows);
+    if (!s.windows) return;
+    var blocked = !!edge.blocked;
+    var running = !!edge.running;
+    if (edgeStateEl) {
+      edgeStateEl.textContent = running
+        ? (edge.action === 'unblock' ? 'بيرجّع…' : 'بيعطّل…')
+        : (blocked ? 'متوقف' : 'شغال عادي');
+      edgeStateEl.classList.toggle('off', blocked && !running);
+    }
+    if (edgeBlockBtn) {
+      edgeBlockBtn.disabled = running || blocked;
+      edgeBlockBtn.textContent = (running && edge.action !== 'unblock') ? 'بيشتغل…' : 'عطّل إيدج';
+    }
+    if (edgeUnblockBtn) {
+      edgeUnblockBtn.disabled = running || !blocked;
+      edgeUnblockBtn.textContent = (running && edge.action === 'unblock') ? 'بيشتغل…' : 'رجّع إيدج';
+    }
+    var lines = (edge.lines || []).slice(-4).join('\n');
+    if (edgeLinesEl) {
+      edgeLinesEl.textContent = lines;
+      edgeLinesEl.classList.toggle('hidden', !running || !lines);
+    }
+    if (edgeMsgEl) {
+      var msg = (!running && edge.message) ? edge.message : '';
+      edgeMsgEl.textContent = msg;
+      edgeMsgEl.classList.toggle('hidden', !msg);
+    }
+  }
+
+  function sendEdge(action) {
+    if (action === 'block' && edgeBlockBtn) {
+      edgeBlockBtn.disabled = true;
+      edgeBlockBtn.textContent = 'بيشتغل…';
+    }
+    if (action === 'unblock' && edgeUnblockBtn) {
+      edgeUnblockBtn.disabled = true;
+      edgeUnblockBtn.textContent = 'بيشتغل…';
+    }
+    fetch('/api/edge', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action: action})
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      if (data && data.error) { toast(data.error); refresh(); return; }
+      if (data) applyState(data);
+    }).catch(function () {
+      toast('مقدرتش أبدأ العملية.');
+      refresh();
+    });
+  }
+
+  if (edgeBlockBtn) {
+    edgeBlockBtn.addEventListener('click', function (event) {
+      event.preventDefault();
+      sendEdge('block');
+    });
+  }
+  if (edgeUnblockBtn) {
+    edgeUnblockBtn.addEventListener('click', function (event) {
+      event.preventDefault();
+      sendEdge('unblock');
+    });
   }
 
   // كارت الأداة الزيادة: زرار واضح، وتقدّم باين وهو بينزّل
@@ -1162,6 +1259,7 @@
     setupText.textContent = banner;
     setupEl.classList.toggle('warn', !setupError && !!toolError);
     updateToolCard(s, pkg);
+    updateEdgeCard(s);
 
     var showCard = needsKey || keyOpen;
     keyCardEl.classList.toggle('hidden', !showCard);
