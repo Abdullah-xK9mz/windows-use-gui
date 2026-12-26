@@ -914,6 +914,12 @@ def _run_voice(audio: bytes, vosk_text: str, gen=None) -> None:
     with _lock:
         _state["slow"] = ""
     if not text:
+        # لو الموديل الكبير مش راضي يشتغل، بنكمل بنص الموديل الصغير بدل ما
+        # نقول مسمعتش حاجة.
+        if heard:
+            log("voice: transcription failed, using the small model text")
+            _run_task(heard, RUN_MODE, RUN_MODEL, THINKING, gen, heard=heard)
+            return
         _finish_run("مسمعتش كلام واضح، جرّب تاني.", "", "", gen, heard)
         return
     log("voice heard: %s" % text[:160])
