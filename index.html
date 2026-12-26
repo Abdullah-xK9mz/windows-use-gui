@@ -249,6 +249,11 @@
   }
   .wakelines div{unicode-bidi:plaintext}
   .wakemsg{color:#7a2018;font-size:13px}
+  .updatenote{
+    margin:10px 2px 0;padding:8px 12px;border-radius:12px;font-size:13.5px;
+    background:#eef7f6;border:1px solid #cfe6e3;color:var(--accent-dark);
+    unicode-bidi:plaintext;
+  }
   .wakephrase{
     margin-top:7px;font-size:13px;color:var(--muted);unicode-bidi:plaintext;
   }
@@ -360,6 +365,7 @@
       <button id="changeKey" class="hidden" type="button">تغيير المفتاح</button>
     </div>
   </header>
+  <div id="updateNote" class="updatenote hidden"></div>
 
   <div id="keycard" class="keycard hidden">
     <h2>مفاتيح Gemini</h2>
@@ -469,6 +475,7 @@
   var wakeLinesEl = document.getElementById('wakeLines');
   var wakeProgEl = document.getElementById('wakeProg');
   var wakePhraseEl = document.getElementById('wakePhrase');
+  var updateNoteEl = document.getElementById('updateNote');
   var logBarEl = document.getElementById('logBar');
   var clearLogBtn = document.getElementById('clearLog');
   var logConfirmEl = document.getElementById('logConfirm');
@@ -669,6 +676,9 @@
 
   function applyState(s) {
     renderWake(s.wake);
+    var updateMessage = (s.update && s.update.message) || '';
+    updateNoteEl.textContent = updateMessage;
+    updateNoteEl.classList.toggle('hidden', !updateMessage);
     var batchActive = !!s.batch_active;
     running = s.status === 'running' || batchActive;
     setupError = s.setup_error || '';

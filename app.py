@@ -482,6 +482,7 @@ _state = {
     "model": RUN_MODEL,
     "wake": {"status": "none", "message": "", "lines": [], "progress": None,
              "phrase": WAKE_PHRASE},
+    "update": {"message": ""},
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
     "run_id": 0,
     "batch_active": False,
@@ -1119,6 +1120,19 @@ import urllib.error
 import urllib.request
 import wave
 
+
+def _fix_stdio() -> None:
+    """ويندوز بيفتح المخرجات على cp1252، فأي عربي بيوقّع العملية. بنحوّلها
+    لـUTF-8 قبل أي طباعة، وبنستبدل أي حرف مش مفهوم بدل ما نقع."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+_fix_stdio()
+
 SAMPLE_RATE = 16000
 FRAME_SECONDS = 0.08
 FRAME = int(SAMPLE_RATE * FRAME_SECONDS)
@@ -1134,7 +1148,19 @@ PROMPT = (
 
 
 def say(text: str) -> None:
-    print(text, flush=True)
+    """طباعة سطر للبرنامج. مينفعش تفشل أبدًا: لو حتى الطباعة نفسها وقعت،
+    بنكتب نسخة ASCII وبنسكت."""
+    try:
+        print(text, flush=True)
+        return
+    except Exception:
+        pass
+    try:
+        safe = str(text).encode("ascii", "replace").decode("ascii")
+        sys.stdout.write(safe + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
 
 
 def listen_args():
@@ -1220,7 +1246,8 @@ def main() -> int:
         sys.modules["openwakeword.custom_verifier_model"] = stub
         from openwakeword.model import Model
     except Exception as exc:
-        say("المكتبات مش متثبتة (%s)." % type(exc).__name__)
+        detail = str(exc).strip().replace("\n", " ")[:120] or type(exc).__name__
+        say("المكتبات مش متثبتة (%s)." % detail)
         return 3
 
     try:
@@ -1228,7 +1255,8 @@ def main() -> int:
                          melspec_model_path=melspec,
                          embedding_model_path=embedding)
     except Exception as exc:
-        say("موديل نداء الاسم مش راضي يتحمل (%s)." % type(exc).__name__)
+        detail = str(exc).strip().replace("\n", " ")[:120] or type(exc).__name__
+        say("موديل نداء الاسم مش راضي يتحمل (%s)." % detail)
         return 4
 
     try:
@@ -1563,7 +1591,8 @@ def _wake_versions(python) -> dict:
     try:
         result = subprocess.run(
             python + ["-c", WAKE_VERSION_PROBE], capture_output=True, text=True,
-            timeout=120, creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
+            timeout=120, encoding="utf-8", errors="replace",
+            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except Exception:
         return {}
@@ -1723,7 +1752,7 @@ def _wake_pip_stream(python, pip_args):
     try:
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1, env=env,
+            text=True, bufsize=1, env=env, encoding="utf-8", errors="replace",
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except Exception as exc:
@@ -1826,13 +1855,19 @@ def _wake_pump(process) -> None:
 
 
 WAKE_PROBE = (
-    "import sys, types\n"
-    "stub = types.ModuleType('openwakeword.custom_verifier_model')\n"
-    "stub.train_custom_verifier = lambda *a, **k: None\n"
-    "sys.modules['openwakeword.custom_verifier_model'] = stub\n"
-    "import sounddevice, numpy, google.genai\n"
-    "from openwakeword.model import Model\n"
-    "print('ok')\n"
+    "import json, sys, types\n"
+    "result = {'ok': True}\n"
+    "try:\n"
+    "    stub = types.ModuleType('openwakeword.custom_verifier_model')\n"
+    "    stub.train_custom_verifier = lambda *a, **k: None\n"
+    "    sys.modules['openwakeword.custom_verifier_model'] = stub\n"
+    "    import sounddevice, numpy, google.genai\n"
+    "    from openwakeword.model import Model\n"
+    "except ModuleNotFoundError as exc:\n"
+    "    result = {'missing': str(getattr(exc, 'name', '') or exc)}\n"
+    "except Exception as exc:\n"
+    "    result = {'broken': ('%s: %s' % (type(exc).__name__, exc))[:150]}\n"
+    "print(json.dumps(result))\n"
 )
 
 
@@ -1846,12 +1881,23 @@ def _wake_installed(python) -> bool:
     try:
         result = subprocess.run(
             python + ["-c", WAKE_PROBE],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True, text=True, timeout=120, encoding="utf-8", errors="replace",
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except Exception:
         return False
     if result.returncode == 0:
+        answer = {}
+        try:
+            answer = json.loads((result.stdout or "").strip().splitlines()[-1])
+        except Exception:
+            answer = {}
+        if isinstance(answer, dict) and answer.get("broken"):
+            # متثبتة بس مش راضية تتحمل: مفيش فايدة نعيد التثبيت، بنشغّل
+            # المستمع وهو بيقول السبب في سطر واضح.
+            _wake_say("المكتبات متثبتة بس مش راضية تتحمل: %s" % answer["broken"])
+            _wake_ready["ok"] = True
+            return True
         _wake_ready["ok"] = True
         return True
     return False
@@ -1863,6 +1909,10 @@ def _wake_launch(python):
     keys = _read_keys()
     if keys:
         env["GEMINI_API_KEY"] = keys[0]
+    # ويندوز بيفتح مخرجات العملية على cp1252؛ بنجبر UTF-8 من البيئة ومن
+    # فك الترميز هنا، عشان العربي يطلع سليم مهما كان إعداد الجهاز.
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     command = python + [str(WAKE_DIR / WAKE_SCRIPT), "--port", str(_server_port["port"]),
                         "--model", MODEL, "--wake-model", WAKE_MODEL,
                         "--phrase", WAKE_PHRASE, "--model-dir", str(WAKE_DIR)]
@@ -1870,6 +1920,7 @@ def _wake_launch(python):
         process = subprocess.Popen(
             command, cwd=str(WAKE_DIR), env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            encoding="utf-8", errors="replace",
             creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except Exception as exc:
@@ -1976,6 +2027,9 @@ def _wake_start() -> bool:
 
 def _wake_autostart() -> None:
     """الاستماع بيشتغل لوحده أول ما البرنامج يفتح، مفيش زرار بيشغّله."""
+    # بنستنى فحص التحديث يخلص، عشان ما نبقاش بننزّل وقت إعادة التشغيل
+    if not _update_check_done.wait(25):
+        log("wake: update check took too long, starting anyway")
     if os.environ.get("WINDOWS_USE_GUI_NO_WAKE") == "1":
         log("wake: autostart off (WINDOWS_USE_GUI_NO_WAKE=1)")
         return
@@ -2040,6 +2094,127 @@ def _write_atomic(target: Path, data: bytes) -> None:
     os.replace(str(temp), str(target))
 
 
+def _update_now():
+    """بينزّل ملفات البرنامج من الريبو ويستبدلها لو اتغيّرت. بترجع (الحالة، الرسالة).
+
+    الحدود مقصودة وثابتة: الملفين اللي في UPDATE_FILES بس (app.py و
+    index.html)، بأسمائهم بالظبط، من نفس الريبو. البرنامج مش بيقرا ولا
+    بينفّذ أي ملف تاني من الريبو، ومش بياخد أوامر ولا تعليمات من هناك:
+    أي كود بيشتغل على الجهاز لازم يكون مكتوب جوه app.py نفسه اللي انت
+    راجعته. مفيش "ملف تعليمات" ولا قائمة أوامر ولا أي باب خلفي.
+    """
+    remote = {}
+    try:
+        for name in UPDATE_FILES:
+            remote[name] = _fetch_remote(name)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return "error", "النسخة الجديدة مش موجودة على السيرفر. جرب تاني بعد شوية."
+        return "error", "السيرفر رد بخطأ (%s). جرب تاني بعد شوية." % exc.code
+    except Exception:
+        return "error", "مفيش اتصال بالإنترنت. اتأكد من الشبكة وجرب تاني."
+
+    for name, data in remote.items():
+        problem = _check_download(name, data)
+        if problem:
+            return "error", problem
+
+    changed = []
+    for name, data in remote.items():
+        target = BASE_DIR / name
+        try:
+            current = target.read_bytes()
+        except OSError:
+            current = b""
+        if current != data:
+            changed.append((target, data))
+    if not changed:
+        return "same", ""
+
+    try:
+        for target, data in changed:
+            if target.exists():
+                backup = target.with_name(target.name + ".bak")
+                backup.write_bytes(target.read_bytes())
+            _write_atomic(target, data)
+    except OSError as exc:
+        log("update failed: %s" % exc)
+        return "error", "مش قادر أكتب الملفات الجديدة على الجهاز. جرب تاني."
+
+    names = ",".join(target.name for target, _ in changed)
+    log("updated from GitHub: %s" % names)
+    return "updated", names
+
+
+_started_at = time.time()
+_update_check_done = threading.Event()
+AUTO_UPDATE_INTERVAL = 900      # فحص تاني كل ربع ساعة، بس لو الجهاز فاضي خالص
+
+
+def _update_busy() -> str:
+    """سبب إن التحديث مش مناسب دلوقتي، أو '' لو ينفع نحدّث."""
+    with _lock:
+        if _state.get("status") == "running":
+            return "فيه مهمة شغالة"
+        if _state.get("batch_active"):
+            return "فيه قائمة شغالة"
+        wake = _state.get("wake") or {}
+        if wake.get("progress"):
+            return "فيه تحميل شغال"
+        if wake.get("status") in ("installing", "preparing"):
+            return "بثبّت ملفات الاستماع"
+        if wake.get("status") == "listening":
+            return "الاستماع شغال"
+    return ""
+
+
+def _update_note(message: str) -> None:
+    with _lock:
+        _state["update"] = {"message": message, "at": time.time()}
+
+
+def _auto_update(server) -> None:
+    """بيتحدّث لوحده: أول ما يفتح، أو وهو فاضي خالص. مش في نص أي شغل."""
+    status, message = _update_now()
+    if status == "updated":
+        _update_note("فيه نسخة جديدة، بحدّث…")
+        log("auto-update: %s" % message)
+        # بنستنى الصفحة تكون فتحت الأول، عشان النسخة الجديدة متبقاش من غير واجهة
+        time.sleep(max(0.0, 3.5 - (time.time() - _started_at)))
+        _request_restart(server)
+    elif status == "error":
+        log("auto-update: %s" % message)
+
+
+def _auto_update_boot(server) -> None:
+    """أول ما البرنامج يفتح: بنشوف النسخة الجديدة قبل ما أي حاجة تبدأ."""
+    try:
+        if os.environ.get("WINDOWS_USE_GUI_NO_AUTO_UPDATE") == "1":
+            log("auto-update: off")
+            return
+        _auto_update(server)
+    except Exception as exc:                     # noqa: BLE001
+        log("auto-update failed: %s" % exc)
+    finally:
+        _update_check_done.set()
+
+
+def _auto_update_loop(server) -> None:
+    """فحص كل ربع ساعة، وبيتخطى لو فيه أي شغل شغال."""
+    while not _restart_requested.is_set():
+        time.sleep(AUTO_UPDATE_INTERVAL)
+        if _restart_requested.is_set():
+            return
+        reason = _update_busy()
+        if reason:
+            log("auto-update: skipped (%s)" % reason)
+            continue
+        try:
+            _auto_update(server)
+        except Exception as exc:                 # noqa: BLE001
+            log("auto-update failed: %s" % exc)
+
+
 _restart_requested = threading.Event()
 
 
@@ -2055,6 +2230,32 @@ def _request_restart(server) -> None:
         server.shutdown()
     except Exception:
         pass
+
+
+def _instance_lock():
+    """قفل واحد للبرنامج: نسختين مش بيشتغلوا في نفس الوقت، فالتحديث
+    وإعادة التشغيل مش بينتج عنهم نسختين."""
+    path = BASE_DIR / "windows-use-gui.lock"
+    for _ in range(60):
+        handle = None
+        try:
+            handle = open(str(path), "a+b")
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except Exception:
+            try:
+                if handle is not None:
+                    handle.close()
+            except Exception:
+                pass
+            time.sleep(0.5)
+    return None
 
 
 def _launch_new_instance() -> None:
@@ -2261,63 +2462,14 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
 
-            remote = {}
-            try:
-                for name in UPDATE_FILES:
-                    remote[name] = _fetch_remote(name)
-            except urllib.error.HTTPError as exc:
-                if exc.code == 404:
-                    message = "النسخة الجديدة مش موجودة على السيرفر. جرب تاني بعد شوية."
-                else:
-                    message = "السيرفر رد بخطأ (%s). جرب تاني بعد شوية." % exc.code
+            status, message = _update_now()
+            if status == "error":
                 self._json(200, {"status": "error", "message": message})
                 return
-            except Exception:
-                self._json(200, {
-                    "status": "error",
-                    "message": "مفيش اتصال بالإنترنت. اتأكد من الشبكة وجرب تاني.",
-                })
-                return
-
-            for name, data in remote.items():
-                problem = _check_download(name, data)
-                if problem:
-                    self._json(200, {"status": "error", "message": problem})
-                    return
-
-            changed = []
-            for name, data in remote.items():
-                target = BASE_DIR / name
-                try:
-                    current = target.read_bytes()
-                except OSError:
-                    current = b""
-                if current != data:
-                    changed.append((target, data))
-
-            if not changed:
+            if status == "same":
                 self._json(200, {"status": "same"})
                 return
-
-            try:
-                for target, data in changed:
-                    if target.exists():
-                        backup = target.with_name(target.name + ".bak")
-                        backup.write_bytes(target.read_bytes())
-                    _write_atomic(target, data)
-            except OSError as exc:
-                log("update failed: %s" % exc)
-                self._json(200, {
-                    "status": "error",
-                    "message": "مش قادر أكتب الملفات الجديدة على الجهاز. جرب تاني.",
-                })
-                return
-
-            log("updated from GitHub: %s" % ", ".join(t.name for t, _ in changed))
-            self._json(200, {
-                "status": "updated",
-                "files": [t.name for t, _ in changed],
-            })
+            self._json(200, {"status": "updated", "files": message.split(",")})
             threading.Thread(target=_request_restart, args=(self.server,), daemon=True).start()
             return
         elif path == "/api/quit":
@@ -2368,6 +2520,13 @@ def main() -> int:
             _open_browser(url)
         return 0
 
+    # قفل واحد: نسختين من البرنامج مش بيشتغلوا في نفس الوقت
+    instance_lock = _instance_lock()
+    if instance_lock is None:
+        log("another copy is already running")
+        print("windows-use GUI is already running.")
+        return 0
+
     server = None
     port = PORT
     for candidate in (PORT, 8766, 8767, 8768, 0):
@@ -2387,6 +2546,11 @@ def main() -> int:
     print("windows-use GUI is running at: %s" % url)
     print("Leave this window open. Close it to stop the app.")
     log("started on %s (key file: %s)" % (url, "found" if _read_key_file() else "none"))
+
+    # التحديث التلقائي بيبدأ الأول، والاستماع بيستنى يخلص عشان ما يبقاش فيه
+    # تحميل شغال وقت إعادة التشغيل.
+    threading.Thread(target=_auto_update_boot, args=(server,), daemon=True).start()
+    threading.Thread(target=_auto_update_loop, args=(server,), daemon=True).start()
 
     _wake_autostart()
 
