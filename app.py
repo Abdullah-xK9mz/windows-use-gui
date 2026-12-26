@@ -1076,6 +1076,54 @@ _wake_ready = {"ok": False}
 _server_port = {"port": PORT}
 
 
+# --------------------------------------------------------- منع النوم
+# طول ما البرنامج بيسمع، الجهاز مش بينام: من غير إعدادات ولا حاجة تتظبط
+# بإيدك. أول ما تقف الاستماع أو تقفل البرنامج، بنسيب الجهاز يرجع لطبيعته.
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
+
+_awake_flag = threading.Event()
+_awake_thread = {}
+
+
+def _awake_call(flags: int) -> None:
+    """SetThreadExecutionState على ويندوز. لو فشلت أو إحنا مش على ويندوز،
+    بنكمل عادي من غير أي كلام: ده مش حاجة توقف الاستماع."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:
+        pass
+
+
+def _awake_worker() -> None:
+    """خيط بيعيش طول ما إحنا عايزين الجهاز صاحي. الطلب في ويندوز مربوط
+    بالخيط اللي طلبه، فبنطلبه من خيط عايش ومش بينام، وبنكرره كل شوية."""
+    while _awake_flag.is_set():
+        _awake_call(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+        if _awake_flag.wait(30):
+            break
+    _awake_call(ES_CONTINUOUS)
+
+
+def _awake_on() -> None:
+    if os.name != "nt" or _awake_flag.is_set():
+        return
+    _awake_flag.set()
+    thread = _awake_thread.get("t")
+    if thread is None or not thread.is_alive():
+        thread = threading.Thread(target=_awake_worker, daemon=True, name="keep-awake")
+        _awake_thread["t"] = thread
+        thread.start()
+
+
+def _awake_off() -> None:
+    _awake_flag.clear()
+
+
 def _wake_say(line: str) -> None:
     """سطر قصير: بيتعرض في الصفحة، وبيتكتب في wake.log."""
     line = (line or "").strip()
@@ -2008,6 +2056,21 @@ def _wake_supervisor() -> None:
         _wake_set("stopped", "")
 
 
+def _wake_supervisor_safe() -> None:
+    """غلاف حوالين المشرف: لو حصل أي خطأ مش متوقع جواه، بنسجله ونستنى
+    ونرجّع نشغّله تاني، بدل ما الاستماع يموت للسنة كلها."""
+    while not _wake_cancel.is_set():
+        try:
+            _wake_supervisor()
+            return
+        except Exception as exc:                    # noqa: BLE001
+            log("wake: supervisor crashed %s: %s" % (type(exc).__name__, exc))
+            _wake_say("حصلت مشكلة في الاستماع (%s). هستنى دقيقة وأجرب تاني."
+                      % type(exc).__name__)
+            if _wake_cancel.wait(60):
+                return
+
+
 def _wake_start() -> bool:
     """بتبدأ المشرف اللي بيشغّل الاستماع لوحده (بتتنادى عند فتح البرنامج)."""
     with _lock:
@@ -2021,7 +2084,8 @@ def _wake_start() -> bool:
         wake["phrase"] = WAKE_PHRASE
         wake["started_at"] = time.time()
     _wake_cancel.clear()
-    threading.Thread(target=_wake_supervisor, daemon=True).start()
+    _awake_on()          # الجهاز مش بينام طول ما إحنا بنسمع
+    threading.Thread(target=_wake_supervisor_safe, daemon=True).start()
     return True
 
 
@@ -2042,6 +2106,7 @@ def _wake_autostart() -> None:
 def _wake_stop() -> None:
     """بتوقف الاستماع لحد ما البرنامج يتفتح تاني."""
     _wake_cancel.set()
+    _awake_off()         # نسيب الجهاز يرجع لطبيعته
     with _lock:
         process = _wake_process.pop("proc", None)
     if process is not None:
@@ -2562,6 +2627,7 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        _awake_off()
         server.server_close()
 
     if _restart_requested.is_set():
