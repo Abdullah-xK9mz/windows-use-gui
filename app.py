@@ -80,6 +80,8 @@ WAKE_WAITS = (60, 120, 300, 600, 1200)
 WAKE_WAIT_MAX = 1800
 WAKE_FATAL = ("no matching distribution", "could not find a version",
               "not supported on this platform", "is not a supported wheel")
+WAKE_WHEEL_JSON = "https://pypi.org/pypi/onnxruntime/json"
+WAKE_CHUNK = 262144
 UPDATE_FILES = ("app.py", "index.html")
 UPDATE_TIMEOUT = 20
 
@@ -317,7 +319,7 @@ _state = {
     "key_notice": "",
     "mode": RUN_MODE,
     "model": RUN_MODEL,
-    "wake": {"status": "none", "message": "", "lines": []},
+    "wake": {"status": "none", "message": "", "lines": [], "progress": None},
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
     "run_id": 0,
     "batch_active": False,
@@ -1157,6 +1159,139 @@ def _wake_write_listener() -> str:
     return ""
 
 
+def _wake_mb(value: int) -> str:
+    if not value:
+        return "؟"
+    return "%.1f ميجا" % (value / (1024.0 * 1024.0))
+
+
+def _wake_progress(label: str, done: int, total: int) -> None:
+    with _lock:
+        _state.setdefault("wake", {})["progress"] = {
+            "label": label, "done": int(done), "total": int(total),
+        }
+
+
+def _wake_clear_progress() -> None:
+    with _lock:
+        _state.setdefault("wake", {})["progress"] = None
+
+
+def _wake_wheel_info():
+    """بندوّر في PyPI على ويل onnxruntime اللي ينفع لبايثون 3.12 على ويندوز 64."""
+    request = urllib.request.Request(WAKE_WHEEL_JSON,
+                                     headers={"User-Agent": "windows-use-gui"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    for item in data.get("urls") or []:
+        name = (item.get("filename") or "").lower()
+        if not name.endswith(".whl"):
+            continue
+        if "cp312" not in name or "win_amd64" not in name or "abi3" in name:
+            continue
+        return {
+            "url": item.get("url") or "",
+            "filename": item.get("filename") or "",
+            "size": int(item.get("size") or 0),
+            "sha256": ((item.get("digests") or {}).get("sha256") or ""),
+        }
+    return None
+
+
+def _wake_download(url: str, target, size: int, label: str) -> str:
+    """بينزّل ملف كبير بالمقاطع: لو النت قطع بيكمل من اللي على القرص."""
+    attempt = 0
+    while True:
+        attempt += 1
+        have = target.stat().st_size if target.exists() else 0
+        if size and have > size:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+            have = 0
+        if size and have >= size:
+            return ""
+        if have:
+            _wake_say("بكمل تنزيل %s من %s من %s…" % (label, _wake_mb(have), _wake_mb(size)))
+        else:
+            _wake_say("بنزّل %s (%s)…" % (label, _wake_mb(size)))
+        _wake_progress(label, have, size)
+        try:
+            headers = {"User-Agent": "windows-use-gui"}
+            if have:
+                headers["Range"] = "bytes=%d-" % have
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=60) as response:
+                status = getattr(response, "status", None) or response.getcode()
+                if have and status != 206:
+                    have = 0
+                    _wake_say("السيرفر مبعتش الجزء، فهبدأ التنزيل من الأول.")
+                with open(target, "ab" if have else "wb") as handle:
+                    done = have
+                    next_log = done + 5 * 1024 * 1024
+                    while True:
+                        chunk = response.read(WAKE_CHUNK)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                        done += len(chunk)
+                        _wake_progress(label, done, size)
+                        if done >= next_log:
+                            next_log = done + 5 * 1024 * 1024
+                            log("wake: %s %s من %s" % (label, _wake_mb(done), _wake_mb(size)))
+        except Exception as exc:
+            _wake_say("التنزيل وقف (%s)." % type(exc).__name__)
+        have = target.stat().st_size if target.exists() else 0
+        if size and have >= size:
+            return ""
+        wait = WAKE_WAITS[attempt - 1] if attempt <= len(WAKE_WAITS) else WAKE_WAIT_MAX
+        _wake_say("هستنى %d دقيقة وأكمل من نفس المكان." % max(1, wait // 60))
+        if _wake_cancel.wait(wait):
+            return "اتلغى"
+
+
+def _wake_wheel_file():
+    """بترجع (مسار ويل onnxruntime، رسالة خطأ)."""
+    info = None
+    while info is None:
+        if _wake_cancel.is_set():
+            return "", "اتلغى"
+        try:
+            info = _wake_wheel_info()
+        except Exception:
+            _wake_say("مش قادر أوصل لـ PyPI. هستنى دقيقة وأجرب تاني.")
+            if _wake_cancel.wait(60):
+                return "", "اتلغى"
+            continue
+        if info is None:
+            return "", "مفيش نسخة onnxruntime تنفع على بايثون 3.12 على الجهاز ده."
+
+    target = WAKE_DIR / info["filename"]
+    for _ in range(3):
+        problem = _wake_download(info["url"], target, info["size"], "onnxruntime")
+        if problem:
+            return "", problem
+        if info["size"] and target.stat().st_size != info["size"]:
+            _wake_say("الملف ناقص، هنزّله تاني.")
+            continue
+        if info["sha256"]:
+            digest = hashlib.sha256()
+            with open(target, "rb") as handle:
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest().lower() != info["sha256"].lower():
+                _wake_say("الملف مش مطابق للأصل، هنزّله تاني.")
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
+                continue
+        _wake_clear_progress()
+        return str(target), ""
+    return "", "مش قادر أنزّل onnxruntime كامل. جرب تاني لما النت يبقى أحسن."
+
+
 def _wake_package_name(line: str) -> str:
     """بنطلع اسم الباكدج من سطر pip، سواء كان لينك تحميل أو اسم مطلوب."""
     tokens = [t for t in line.replace("(", " ").replace(")", " ").split() if t]
@@ -1224,11 +1359,14 @@ def _wake_pip_line(line: str, downloading: str) -> str:
     return downloading
 
 
-def _wake_pip_once(python):
+def _wake_pip_once(python, wheel: str = ""):
     """محاولة تثبيت واحدة، وبنعرض سطور pip وهي نازلة. بترجع (الكود، آخر الكلام)."""
     command = python + ["-u", "-m", "pip", "install", "--upgrade",
                         "--progress-bar", "off",
-                        "--timeout", "120", "--retries", "10"] + list(WAKE_PACKAGES)
+                        "--timeout", "120", "--retries", "10"]
+    if wheel:
+        command.append(wheel)      # الملف اللي نزلناه، مش تنزيل تاني
+    command += list(WAKE_PACKAGES)
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     try:
@@ -1262,7 +1400,10 @@ def _wake_pip_once(python):
 
 
 def _wake_install(python) -> str:
-    """بتثبت المكتبات من غير حد أقصى للمحاولات. بترجع رسالة خطأ أو نص فاضي."""
+    """بتنزّل onnxruntime بمقاطع، وبعدين تثبت كل المكتبات. من غير حد أقصى."""
+    wheel, problem = _wake_wheel_file()
+    if problem:
+        return "" if problem == "اتلغى" else problem
     attempt = 0
     while True:
         attempt += 1
@@ -1272,7 +1413,7 @@ def _wake_install(python) -> str:
             _wake_say("بثبّت المكتبات… أول مرة ممكن تاخد وقت.")
         else:
             _wake_say("بحاول التثبيت تاني (محاولة %d)…" % attempt)
-        code, blob = _wake_pip_once(python)
+        code, blob = _wake_pip_once(python, wheel)
         if code == 0:
             _wake_say("المكتبات اتثبتت.")
             return ""

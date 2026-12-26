@@ -238,6 +238,11 @@
   }
   .wakestop:hover:not(:disabled){background:#fbd9d4}
   .wakestop:disabled{opacity:.6;cursor:default}
+  .wakeprog{
+    margin-top:8px;font-size:13px;color:var(--accent-dark);
+    background:#eef7f6;border:1px solid #cfe6e3;border-radius:10px;
+    padding:6px 10px;unicode-bidi:plaintext;
+  }
   .wakelines{
     margin-top:10px;border-top:1px dashed var(--line);padding-top:8px;
     font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:3px;
@@ -398,6 +403,7 @@
       <button id="wakeStart" class="wakebtn" type="button">شغّل الاستماع</button>
       <button id="wakeStop" class="wakestop hidden" type="button">قف</button>
     </div>
+    <div id="wakeProg" class="wakeprog hidden"></div>
     <div id="wakeLines" class="wakelines hidden"></div>
   </div>
   <div id="micNote" class="note hidden">المتصفح ده مش بيدعم الإدخال الصوتي. استخدم Edge أو Chrome، أو اكتب المهمة عادي.</div>
@@ -458,6 +464,7 @@
   var wakeStartBtn = document.getElementById('wakeStart');
   var wakeStopBtn = document.getElementById('wakeStop');
   var wakeLinesEl = document.getElementById('wakeLines');
+  var wakeProgEl = document.getElementById('wakeProg');
   var logBarEl = document.getElementById('logBar');
   var clearLogBtn = document.getElementById('clearLog');
   var logConfirmEl = document.getElementById('logConfirm');
@@ -581,6 +588,10 @@
 
   var lastWake = null;
 
+  function mb(value) {
+    return ((value || 0) / 1048576).toFixed(1) + ' ميجا';
+  }
+
   function wakeElapsed() {
     if (!lastWake || !lastWake.started_at) return '';
     var secs = Math.max(0, Math.floor(Date.now() / 1000 - lastWake.started_at));
@@ -604,6 +615,19 @@
     wakeStateEl.classList.toggle('bad', status === 'error');
     wakeStartBtn.disabled = (status === 'installing' || status === 'listening');
     wakeStopBtn.classList.toggle('hidden', !(status === 'listening' || status === 'installing'));
+
+    var progress = w.progress;
+    if (progress && progress.total) {
+      var done = progress.done || 0;
+      var total = progress.total || 0;
+      var pct = Math.min(100, Math.round(done * 100 / total));
+      wakeProgEl.textContent = (progress.label || '') + ': ' + mb(done) + ' من '
+        + mb(total) + ' (' + pct + '%)';
+      wakeProgEl.classList.remove('hidden');
+    } else {
+      wakeProgEl.classList.add('hidden');
+      wakeProgEl.textContent = '';
+    }
 
     var lines = w.lines || [];
     wakeLinesEl.textContent = '';
