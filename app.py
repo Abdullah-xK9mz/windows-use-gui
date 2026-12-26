@@ -73,6 +73,11 @@ RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/mai
 WAKE_DIR = BASE_DIR / "windows-use-wake"
 WAKE_LOG = BASE_DIR / "wake.log"
 WAKE_SCRIPT = "wake_listener.py"
+# نداء الاسم: موديل جاهز مجاني جوه openwakeword، شغال من غير إنترنت.
+# عشان تغيّر الكلمة، غيّر السطرين دول وبس (لازم يكون اسم موديل موجود
+# جوه openwakeword، زي hey_jarvis أو alexa أو hey_mycroft).
+WAKE_MODEL = "hey_jarvis"
+WAKE_PHRASE = "Hey Jarvis"
 WAKE_PACKAGES = ("sounddevice>=0.4.6", "numpy>=1.24", "openwakeword>=0.6.0",
                  "google-genai>=0.3.0")
 # الاستنى بين محاولات التثبيت (ثواني)، وبعد آخر واحدة كل نص ساعة، من غير حد أقصى.
@@ -319,7 +324,8 @@ _state = {
     "key_notice": "",
     "mode": RUN_MODE,
     "model": RUN_MODEL,
-    "wake": {"status": "none", "message": "", "lines": [], "progress": None},
+    "wake": {"status": "none", "message": "", "lines": [], "progress": None,
+             "phrase": WAKE_PHRASE},
     "runs": [],               # آخر المهام اللي خلصت، عشان الصفحة ترسم كل واحدة بكارت
     "run_id": 0,
     "batch_active": False,
@@ -938,7 +944,7 @@ def _wake_set(status: str, message: str = "") -> None:
 WAKE_LISTENER_SOURCE = r'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # windows-use-wake-marker v1
-"""مستمع نداء الاسم: بيسمع «هي جارفس»، بيسجل اللي بعدها، بيحوّله نص،
+"""مستمع نداء الاسم: بيسمع كلمة التنبيه (Hey Jarvis)، بيسجل اللي بعدها، بيحوّله نص،
 وبيبعت النص للمهمة في البرنامج.
 
 بيشتغل في عملية لوحده، والصفحة هي اللي بتشغّله وتوقفه. مخرجاته كلها سطور
@@ -963,7 +969,6 @@ WAKE_THRESHOLD = 0.5
 SILENCE_SECONDS = 1.2
 MAX_SECONDS = 12.0
 MIN_SECONDS = 0.6
-WAKE_MODEL = "hey_jarvis"
 
 PROMPT = (
     "اكتب الكلام اللي في التسجيل زي ما هو، بالعربي المصري، من غير أي شرح "
@@ -979,6 +984,8 @@ def listen_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--model", default="gemini-3.5-flash-lite")
+    parser.add_argument("--wake-model", default="hey_jarvis")
+    parser.add_argument("--phrase", default="Hey Jarvis")
     return parser.parse_args()
 
 
@@ -1044,7 +1051,7 @@ def main() -> int:
         return 3
 
     try:
-        detector = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
+        detector = Model(wakeword_models=[args.wake_model], inference_framework="onnx")
     except Exception as exc:
         say("موديل نداء الاسم مش راضي يتحمل (%s)." % type(exc).__name__)
         return 4
@@ -1057,7 +1064,7 @@ def main() -> int:
         say("المايك مش راضي يشتغل (%s)." % type(exc).__name__)
         return 5
 
-    say("بسمع… قول «هي جارفس» وبعدها طلبك.")
+    say("بسمع… قول «%s» وبعدها طلبك." % args.phrase)
 
     frames = []
     speaking = False
@@ -1478,7 +1485,8 @@ def _wake_launch(python):
     if keys:
         env["GEMINI_API_KEY"] = keys[0]
     command = python + [str(WAKE_DIR / WAKE_SCRIPT), "--port", str(_server_port["port"]),
-                        "--model", MODEL]
+                        "--model", MODEL, "--wake-model", WAKE_MODEL,
+                        "--phrase", WAKE_PHRASE]
     try:
         process = subprocess.Popen(
             command, cwd=str(WAKE_DIR), env=env,
@@ -1580,6 +1588,7 @@ def _wake_start() -> bool:
         wake["message"] = ""
         wake["lines"] = []
         wake["progress"] = None
+        wake["phrase"] = WAKE_PHRASE
         wake["started_at"] = time.time()
     _wake_cancel.clear()
     threading.Thread(target=_wake_supervisor, daemon=True).start()

@@ -249,6 +249,10 @@
   }
   .wakelines div{unicode-bidi:plaintext}
   .wakemsg{color:#7a2018;font-size:13px}
+  .wakephrase{
+    margin-top:7px;font-size:13px;color:var(--muted);unicode-bidi:plaintext;
+  }
+  .wakephrase b{color:var(--accent-dark);font-weight:700}
   .status{
     display:flex;align-items:center;gap:10px;
     background:#eef7f6;
@@ -402,6 +406,7 @@
       <span class="wakespacer"></span>
       <button id="wakeStop" class="wakestop hidden" type="button">قف</button>
     </div>
+    <div class="wakephrase">كلمة التنبيه: <b id="wakePhrase">Hey Jarvis</b></div>
     <div id="wakeProg" class="wakeprog hidden"></div>
     <div id="wakeLines" class="wakelines hidden"></div>
   </div>
@@ -463,6 +468,7 @@
   var wakeStopBtn = document.getElementById('wakeStop');
   var wakeLinesEl = document.getElementById('wakeLines');
   var wakeProgEl = document.getElementById('wakeProg');
+  var wakePhraseEl = document.getElementById('wakePhrase');
   var logBarEl = document.getElementById('logBar');
   var clearLogBtn = document.getElementById('clearLog');
   var logConfirmEl = document.getElementById('logConfirm');
@@ -612,6 +618,7 @@
       + ((status === 'installing' || status === 'preparing') ? wakeElapsed() : '');
     wakeStateEl.classList.toggle('on', status === 'listening');
     wakeStateEl.classList.toggle('bad', status === 'error');
+    wakePhraseEl.textContent = w.phrase || 'Hey Jarvis';
     wakeStopBtn.classList.toggle('hidden',
       !(status === 'listening' || status === 'installing' || status === 'preparing'));
 
