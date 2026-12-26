@@ -409,6 +409,9 @@
     background:#f7fafb;border:1px solid var(--line);border-radius:9px;
     padding:8px 10px;max-height:220px;overflow:auto;
   }
+  .footlink{display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center}
+  .footlink .startup{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer}
+  .footlink .uninstall{color:#7a2018}
   .footlink{margin-top:26px;text-align:center}
   .footlink button{
     background:none;border:0;color:#93a4b0;
@@ -560,7 +563,9 @@
   <div id="log" class="log"></div>
 
   <div class="footlink">
+    <label class="startup"><input type="checkbox" id="startupOn"> شغّل مع الويندوز</label>
     <button id="quitApp" type="button">إيقاف البرنامج</button>
+    <button id="uninstallApp" class="uninstall" type="button">إيقاف نهائي</button>
   </div>
 </div>
 <div id="toast"></div>
@@ -602,6 +607,8 @@
   var wakeStopBtn = document.getElementById('wakeStop');
   var wakeRetryBtn = document.getElementById('wakeRetry');
   var wakeLinesEl = document.getElementById('wakeLines');
+  var startupOnEl = document.getElementById('startupOn');
+  var uninstallBtn = document.getElementById('uninstallApp');
   var approvalEl = document.getElementById('approval');
   var approvalLineEl = document.getElementById('approvalLine');
   var approvalCmdEl = document.getElementById('approvalCmd');
@@ -938,6 +945,8 @@
     }
     sendBtn.disabled = !!setupError || running;
 
+    if (startupOnEl) startupOnEl.checked = !!s.startup;
+
     // Ctrl+Shift+Space من أي مكان: بيفتح الجلسة ويفوّس على خانة الطلب
     var sessionOpen = !!(s.session && s.session.open);
     if (sessionOpen && !lastSessionOpen) {
@@ -1161,6 +1170,31 @@
   }
   document.getElementById('approvalYes').addEventListener('click', function () { sendApproval('yes'); });
   document.getElementById('approvalNo').addEventListener('click', function () { sendApproval('no'); });
+
+  if (startupOnEl) {
+    startupOnEl.addEventListener('change', function () {
+      fetch('/api/startup', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({on: startupOnEl.checked})
+      }).catch(function () {}).then(function () {
+        toast(startupOnEl.checked ? 'هيشتغل مع الويندوز' : 'مش هيشتغل مع الويندوز');
+        refresh();
+      });
+    });
+  }
+
+  if (uninstallBtn) {
+    uninstallBtn.addEventListener('click', function () {
+      if (!window.confirm('هيتشال من التشغيل مع الويندوز ويقفل البرنامج. متأكد؟')) return;
+      fetch('/api/uninstall', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}'
+      }).catch(function () {});
+      toast('اتشال من التشغيل مع الويندوز. البرنامج بيقفل.');
+    });
+  }
 
   cancelBtn.addEventListener('click', function () {
     cancelBtn.disabled = true;
