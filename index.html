@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="ar" dir="rtl">
 <!-- windows-use-gui-marker v1 -->
 <head>
@@ -493,6 +493,13 @@
     </div>
   </header>
   <div id="updateNote" class="updatenote hidden"></div>
+  <div id="updateCard" class="toolcard hidden">
+    <div class="toolcard-top">
+      <span class="toolcard-title">نسخة جديدة</span>
+      <button id="updateApply" class="toolbtn" type="button">ثبّت النسخة الجديدة</button>
+    </div>
+    <div id="updateWhy" class="toolcard-why"></div>
+  </div>
 
   <div id="keycard" class="keycard hidden">
     <h2>مفاتيح Gemini</h2>
@@ -574,16 +581,6 @@
       <div id="wakeTiming" class="wakemeta hidden"></div>
       <div id="wakeLines" class="wakelines hidden"></div>
     </details>
-  </div>
-  <div id="toolNote" class="toolcard hidden">
-    <div class="toolcard-top">
-      <span class="toolcard-title">أداة زيادة (تنزيل مرة واحدة)</span>
-      <button id="toolInstall" class="toolbtn" type="button">نزّل الأداة</button>
-    </div>
-    <div class="toolcard-why">المهام اللي بتكتب جوه برنامج أو بتدوس أزرار محتاجة الأداة دي. بتنزّل مرة واحدة وبعدها بتشتغل من غير نت.</div>
-    <div id="toolProg" class="toolprog hidden"><span class="toolspin"></span><span id="toolProgText">بثبت…</span></div>
-    <div id="toolLines" class="toollines hidden"></div>
-    <div id="toolFail" class="toolfail hidden"></div>
   </div>
   <div id="edgeCard" class="toolcard hidden">
     <div class="toolcard-top">
@@ -833,12 +830,6 @@
   var wakeStateEl = document.getElementById('wakeState');
   var wakeCardEl = document.getElementById('wakeCard');
   var micNoteEl = document.getElementById('micNote');
-  var toolNoteEl = document.getElementById('toolNote');
-  var toolInstallEl = document.getElementById('toolInstall');
-  var toolProgEl = document.getElementById('toolProg');
-  var toolProgTextEl = document.getElementById('toolProgText');
-  var toolLinesEl = document.getElementById('toolLines');
-  var toolFailEl = document.getElementById('toolFail');
   var edgeCardEl = document.getElementById('edgeCard');
   var edgeStateEl = document.getElementById('edgeState');
   var edgeBlockBtn = document.getElementById('edgeBlock');
@@ -863,6 +854,9 @@
   var wakeProgEl = document.getElementById('wakeProg');
   var wakePhraseEl = document.getElementById('wakePhrase');
   var updateNoteEl = document.getElementById('updateNote');
+  var updateCardEl = document.getElementById('updateCard');
+  var updateWhyEl = document.getElementById('updateWhy');
+  var updateApplyBtn = document.getElementById('updateApply');
   var wakePythonEl = document.getElementById('wakePython');
   var wakeTimingEl = document.getElementById('wakeTiming');
   var logBarEl = document.getElementById('logBar');
@@ -972,40 +966,6 @@
       event.preventDefault();
       sendEdge('unblock');
     });
-  }
-
-  // كارت الأداة الزيادة: زرار واضح، وتقدّم باين وهو بينزّل
-  function updateToolCard(s, pkg) {
-    if (!toolNoteEl) return;
-    pkg = pkg || {};
-    var running = !!pkg.running;
-    var show = !!s.tool_missing || running || !!pkg.message;
-    toolNoteEl.classList.toggle('hidden', !show);
-    if (toolInstallEl) {
-      toolInstallEl.disabled = running;
-      toolInstallEl.textContent = running ? 'بثبت…' : 'نزّل الأداة';
-    }
-    if (toolProgEl) {
-      toolProgEl.classList.toggle('hidden', !running);
-      if (running && toolProgTextEl) {
-        var secs = pkg.started_at
-          ? Math.max(0, Math.round(Date.now() / 1000 - pkg.started_at))
-          : 0;
-        toolProgTextEl.textContent = secs > 0
-          ? 'بثبت الأداة… ' + secs + ' ثانية'
-          : 'بثبت الأداة…';
-      }
-    }
-    var lines = (pkg.lines || []).slice(-3).join('\n');
-    if (toolLinesEl) {
-      toolLinesEl.textContent = lines;
-      toolLinesEl.classList.toggle('hidden', !running || !lines);
-    }
-    if (toolFailEl) {
-      var fail = (!running && pkg.message) ? pkg.message : '';
-      toolFailEl.textContent = fail;
-      toolFailEl.classList.toggle('hidden', !fail);
-    }
   }
 
   function addCard(task, answer, error, seconds, detail, heard) {
@@ -1236,29 +1196,36 @@
 
   function applyState(s) {
     renderWake(s.wake, s);
-    var updateMessage = (s.update && s.update.message) || '';
+    var updateState = s.update || {};
+    var updateMessage = updateState.message || '';
     updateNoteEl.textContent = updateMessage;
     updateNoteEl.classList.toggle('hidden', !updateMessage);
+    var updatePending = updateState.pending || null;
+    if (updateCardEl) {
+      updateCardEl.classList.toggle('hidden', !updatePending);
+      if (updatePending && updateWhyEl) {
+        updateWhyEl.textContent = 'بصمة النسخة: ' + (updatePending.short || '') +
+          '. البرنامج بيفحص الملفين قبل ما يستبدلهم، وأي حاجة مش سليمة بترفض ' +
+          'والنسخة اللي عندك بتفضل زي ما هي.';
+      }
+    }
     var batchActive = !!s.batch_active;
     running = s.status === 'running' || batchActive;
     setupError = s.setup_error || '';
     var toolError = s.tool_error || '';
     needsKey = !!s.needs_key;
 
-    // تحذير (زي windows-use مش متثبت) بيظهر بس مش بيمنع الأوامر السريعة
+    // تحذير عام (لو فيه حاجة ناقصة) بيظهر بس مش بيمنع الأوامر
     var voiceOn = s.voice !== false;
     if (wakeCardEl) wakeCardEl.classList.toggle('hidden', !voiceOn);
     if (micBtn) micBtn.classList.toggle('hidden', !voiceOn);
     if (micNoteEl && !voiceOn) micNoteEl.classList.add('hidden');
     if (!voiceOn) showWhy('');
 
-    var pkg = s.pkg || {};
-    // تقدّم تنزيل الأداة بقى في كارته تحت كارت الاستماع، مش في البانر
     var banner = s.fatal || setupError || toolError || '';
     setupEl.classList.toggle('hidden', !banner);
     setupText.textContent = banner;
     setupEl.classList.toggle('warn', !setupError && !!toolError);
-    updateToolCard(s, pkg);
     updateEdgeCard(s);
 
     var showCard = needsKey || keyOpen;
@@ -1629,33 +1596,6 @@
     });
   }
 
-  var toolInstallBtn = toolInstallEl;
-  if (toolInstallBtn) {
-    toolInstallBtn.addEventListener('click', function (event) {
-      event.preventDefault();
-      toolInstallBtn.disabled = true;
-      toolInstallBtn.textContent = 'بثبت…';
-      fetch('/api/install', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: '{}'
-      }).then(function (r) { return r.json(); }).then(function (data) {
-        if (data && data.error) {
-          toolInstallBtn.disabled = false;
-          toolInstallBtn.textContent = 'نزّل الأداة';
-          toast(data.error);
-          return;
-        }
-        toast('بثبت… هستنى لحد ما يخلص');
-        refresh();
-      }).catch(function () {
-        toolInstallBtn.disabled = false;
-        toolInstallBtn.textContent = 'نزّل الأداة';
-        toast('مقدرتش أبدأ التثبيت.');
-      });
-    });
-  }
-
   if (uninstallBtn) {
     uninstallBtn.addEventListener('click', function () {
       if (!window.confirm('هيتشال من التشغيل مع الويندوز ويقفل البرنامج. متأكد؟')) return;
@@ -1883,6 +1823,9 @@
         }
         if (res.ok && data.status === 'same') {
           toast('انت على آخر نسخة');
+        } else if (res.ok && data.status === 'pending') {
+          toast('فيه نسخة جديدة جاهزة. دوس «ثبّت النسخة الجديدة».');
+          refresh();
         } else {
           toast(data.message || 'مش قادر أجيب النسخة الجديدة. جرب تاني.');
         }
@@ -1895,6 +1838,39 @@
         updateBtn.disabled = false;
       });
   });
+
+  if (updateApplyBtn) {
+    updateApplyBtn.addEventListener('click', function () {
+      if (updateApplyBtn.disabled) return;
+      updateApplyBtn.disabled = true;
+      updateApplyBtn.textContent = 'بثبت…';
+      fetch('/api/update/apply', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})
+        .then(function (r) {
+          return r.json().then(function (data) { return {ok: r.ok, data: data}; });
+        })
+        .then(function (res) {
+          var data = res.data || {};
+          if (res.ok && data.status === 'updated') {
+            toast('ثبتت النسخة الجديدة. البرنامج بيعيد تشغيل نفسه…');
+            waitForRestart();
+            return;
+          }
+          if (res.ok && data.status === 'same') {
+            toast('انت على آخر نسخة');
+          } else {
+            toast(data.message || 'مش قادر أثبت النسخة الجديدة.');
+          }
+          updateApplyBtn.disabled = false;
+          updateApplyBtn.textContent = 'ثبّت النسخة الجديدة';
+          refresh();
+        })
+        .catch(function () {
+          updateApplyBtn.disabled = false;
+          updateApplyBtn.textContent = 'ثبّت النسخة الجديدة';
+          toast('مش قادر أوصل للبرنامج. اتأكد إنه لسه شغال.');
+        });
+    });
+  }
 
   quitBtn.addEventListener('click', function () {
     if (!window.confirm('تقفل البرنامج؟ الصفحة هتوقف لحد ما تفتحه تاني.')) return;
