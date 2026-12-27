@@ -602,6 +602,7 @@
     <span class="speechhint">F9 للوقف</span>
   </div>
   <div id="micNote" class="note hidden">المتصفح ده مش بيدعم الإدخال الصوتي. استخدم Edge أو Chrome، أو اكتب المهمة عادي.</div>
+  <div id="hotkeyNote" class="note hidden"></div>
 
   <div id="status" class="status hidden">
     <span class="dot"></span>
@@ -853,6 +854,7 @@
   var wakeMoreEl = document.getElementById('wakeMore');
   var wakeProgEl = document.getElementById('wakeProg');
   var wakePhraseEl = document.getElementById('wakePhrase');
+  var hotkeyNoteEl = document.getElementById('hotkeyNote');
   var updateNoteEl = document.getElementById('updateNote');
   var updateCardEl = document.getElementById('updateCard');
   var updateWhyEl = document.getElementById('updateWhy');
@@ -866,6 +868,7 @@
   var logNoBtn = document.getElementById('logNo');
   var toastEl = document.getElementById('toast');
 
+  var lastListenSeq = null;
   var running = false;
   var setupError = '';
   var needsKey = false;
@@ -1196,6 +1199,26 @@
 
   function applyState(s) {
     renderWake(s.wake, s);
+    if (hotkeyNoteEl) {
+      var hotkeyLine = s.hotkey_error || '';
+      hotkeyNoteEl.textContent = hotkeyLine;
+      hotkeyNoteEl.classList.toggle('hidden', !hotkeyLine);
+    }
+    // F9 بقى بيتسجل على ويندوز كله: البرنامج بيزوّد رقم كل ضغطة، وهنا بنشوفه
+    // ونشغّل/نوقف السمع. أول تحميل للصفحة بعد ضغطة بيبدأ يسمع على طول.
+    var listenState = s.listen || {};
+    if (typeof listenState.seq === 'number') {
+      if (lastListenSeq === null) {
+        lastListenSeq = listenState.seq;
+        var fresh = (Date.now() / 1000) - (listenState.at || 0) < 20;
+        if (listenState.seq > 0 && fresh && !speech.on) {
+          speechStart();
+        }
+      } else if (listenState.seq !== lastListenSeq) {
+        lastListenSeq = listenState.seq;
+        speechToggle();
+      }
+    }
     var updateState = s.update || {};
     var updateMessage = updateState.message || '';
     updateNoteEl.textContent = updateMessage;
