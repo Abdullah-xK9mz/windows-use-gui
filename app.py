@@ -416,6 +416,17 @@ function Save-Screen([string]$path) {
 PREAMBLE_LINES = PREAMBLE.count("\n") + 1
 
 
+def _num(value, default: int, low: int, high: int, name: str):
+    """بيحوّل أي رقم جاي من الأمر لعدد صحيح، وبيرفض اللي مش رقم برسالة واضحة."""
+    if value is None or value == "":
+        return default, ""
+    try:
+        number = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return None, "%s مش رقم: %r" % (name, value)
+    return max(low, min(high, number)), ""
+
+
 def _ps_quote(text: str) -> str:
     return "'" + str(text).replace("'", "''") + "'"
 
@@ -423,19 +434,22 @@ def _ps_quote(text: str) -> str:
 def _step_script(step: dict):
     """بيحوّل الخطوة لسكربت PowerShell. None معناها خطوة مالهاش تنفيذ (note)."""
     kind = str(step.get("type") or step.get("do") or "powershell").strip().lower()
-    try:
-        timeout = int(step.get("timeout") or 60)
-    except Exception:
-        timeout = 60
+    timeout, problem = _num(step.get("timeout"), 60, 5, MAX_STEP_TIMEOUT, "timeout")
+    if problem:
+        return None, "", 60, "bad:" + problem
     if kind == "note":
         return None, str(step.get("text") or ""), timeout, "note"
     if kind == "wait":
-        try:
-            seconds = float(step.get("seconds") or step.get("s") or 1)
-        except Exception:
-            seconds = 1.0
-        seconds = max(0.0, min(seconds, 120.0))
-        return None, "استنى %.0f ثانية" % seconds, timeout, "wait:%d" % int(seconds * 1000)
+        raw = step.get("seconds") if step.get("seconds") is not None else step.get("s")
+        if raw is None or raw == "":
+            millis = 1000
+        else:
+            try:
+                millis = int(float(str(raw).strip()) * 1000)
+            except (TypeError, ValueError):
+                return None, "", timeout, "bad:seconds مش رقم: %r" % (raw,)
+            millis = max(0, min(millis, 120000))
+        return None, "استنى %.1f ثانية" % (millis / 1000.0), timeout, "wait:%d" % millis
     if kind in ("powershell", "shell", "ps", "run"):
         return str(step.get("script") or ""), "", timeout, ""
     if kind == "cmd":
@@ -666,6 +680,21 @@ def _summary_ar(results: list, ok: bool, seconds: float) -> str:
 
 
 def _run_issue(issue: dict) -> None:
+    try:
+        _run_issue_inner(issue)
+    except Exception as exc:                         # noqa: BLE001
+        log("run crashed: %s\n%s" % (exc, traceback.format_exc()))
+        with _lock:
+            _state["status"] = "idle"
+            _state["current"] = None
+            _state["last_error"] = "الأمر فشل: %s" % exc
+        try:
+            _close_issue(issue, "❌ الأمر فشل جوه البرنامج: %s" % exc)
+        except Exception:
+            pass
+
+
+def _run_issue_inner(issue: dict) -> None:
     number = issue.get("number")
     body = issue.get("body") or ""
     spec, problem = _parse_spec(body)
@@ -716,7 +745,7 @@ def _run_issue(issue: dict) -> None:
             end += 1
         chunk = planned[position:end]
         batch = _run_batch([(item[0], item[1]) for item in chunk],
-                           max([item[2] for item in chunk] + [60]))
+                           max([item[3] for item in chunk] + [60]))
         if batch is None:
             batch = []
             for item in chunk:
