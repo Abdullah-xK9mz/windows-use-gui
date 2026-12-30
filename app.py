@@ -48,7 +48,7 @@ INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
 RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
 UPDATE_FILES = ("app.py", "index.html")
 PIN_PATTERN = re.compile(r"^PIN_INDEX_SHA256\s*=\s*\"([0-9a-f]{64})\"", re.M)
-PIN_INDEX_SHA256 = "14302ed48447849b1b8baa80da1c2dade6a03d8a0e59e348af2ab56f769db212"
+PIN_INDEX_SHA256 = "129f437e547b89f847f7c49ad8af9fbec3c50c0289ff0831a71de8cc209cdb3e"
 
 # قناة الأوامر: ريبو خاص، والبرنامج بيقرا ويكتب فيه بالرمز المحفوظ محليًا.
 OWNER = "Abdullah-xK9mz"
@@ -686,6 +686,15 @@ def _update_apply() -> str:
     return "تمام"
 
 
+def _quit_soon() -> None:
+    """بيقفل البرنامج خالص. الصفحة هي اللي بتطلبه."""
+    time.sleep(0.6)
+    try:
+        _server["ref"].shutdown()
+    except Exception:
+        pass
+
+
 def _restart_soon() -> None:
     """بيقفل السيرفر الأول عشان البورت يفضى، وبعدها بيفتح النسخة الجديدة."""
     time.sleep(0.8)
@@ -865,6 +874,9 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
             self._json(200, snapshot())
+        elif path == "/api/quit":
+            self._json(200, {"ok": True})
+            threading.Thread(target=_quit_soon, daemon=True).start()
         else:
             self._send(404, b"not found", "text/plain; charset=utf-8")
 

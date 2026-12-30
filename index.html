@@ -139,6 +139,13 @@
     <div id="history" class="muted">لسه مفيش حاجة اتنفّذت.</div>
   </div>
 
+  <div class="card">
+    <div class="row">
+      <span class="grow muted">لو قفلت الصفحة دي، افتح <code>تشغيل.vbs</code> تاني وهترجع على نفس الشغل. اللوج في ملف <code>wug.log</code> جنب البرنامج.</span>
+      <button id="quitBtn">اقفل البرنامج</button>
+    </div>
+  </div>
+
 </div>
 
 <script>
@@ -291,6 +298,13 @@ el("saveConf").onclick = function(){
 el("awakeBtn").onclick = function(){
   post("/api/config", {keep_awake: !(state && state.keep_awake)}).then(function(){
     setTimeout(refresh, 400);
+  });
+};
+
+el("quitBtn").onclick = function(){
+  if(!confirm("هيقفل البرنامج خالص. هتقدر تفتحه تاني من تشغيل.vbs. متأكد؟")) return;
+  post("/api/quit", {}).then(function(){
+    document.body.innerHTML = '<div style="padding:40px;text-align:center;font-size:20px">اتقفل. تقدر تقفل التاب ده.</div>';
   });
 };
 
