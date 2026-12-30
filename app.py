@@ -48,7 +48,7 @@ INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
 RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
 UPDATE_FILES = ("app.py", "index.html")
 PIN_PATTERN = re.compile(r"^PIN_INDEX_SHA256\s*=\s*\"([0-9a-f]{64})\"", re.M)
-PIN_INDEX_SHA256 = "21b02bce9e70095c678be542d67b3f52329eb16592c6d4e4ecc70af5dd343a51"
+PIN_INDEX_SHA256 = "f12ac64d69bb2c9f632e7b7462e95fdda3317403e5b52af65c0ef1da0870af6b"
 
 # قناة الأوامر: ريبو خاص، والبرنامج بيقرا ويكتب فيه بالرمز المحفوظ محليًا.
 OWNER = "Abdullah-xK9mz"
