@@ -213,9 +213,25 @@ def _write_script(text: str) -> str:
 
 
 def _decode(raw: bytes) -> str:
+    """بيقرا مخرجات PowerShell مهما كان الترميز اللي كتبت بيه."""
     if not raw:
         return ""
-    for encoding in ("utf-8", "utf-16", "cp1256", "cp1252"):
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    try:
+        text = raw.decode("utf-8")
+        if "\x00" in text:                 # ملف UTF-16 من غير علامة في الأول
+            try:
+                return raw.decode("utf-16-le")
+            except UnicodeDecodeError:
+                return text
+        return text
+    except UnicodeDecodeError:
+        pass
+    for encoding in ("cp1256", "cp1252"):
         try:
             return raw.decode(encoding)
         except UnicodeDecodeError:
