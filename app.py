@@ -606,16 +606,14 @@ def _run_batch(steps: list, timeout: int):
     if not marks:
         return None
     results = {}
-    current = None
-    buffer = []
+    starts = {}
     for mark in marks:
         index = int(mark.group(1))
         if mark.group(2) == "START":
-            current = index
-            buffer = []
-        elif current == index:
-            results[index] = ("ok" in mark.group(2), "\n".join(buffer).strip())
-            current = None
+            starts[index] = mark.end()
+        elif index in starts:
+            body_text = text[starts.pop(index):mark.start()].strip()
+            results[index] = ("ok" in mark.group(2), body_text)
     if len(results) != len([1 for _step, body in steps if body is not None]):
         return None
     out = []
