@@ -497,6 +497,11 @@ def _step_script(step: dict):
         SHOTS_DIR.mkdir(exist_ok=True)
         target = SHOTS_DIR / ("shot-%s.png" % time.strftime("%Y%m%d-%H%M%S"))
         return ("Save-Screen %s" % _ps_quote(str(target)), "", timeout, "")
+    if kind in ("detach", "start", "background"):
+        command = str(step.get("command") or step.get("script") or "").strip()
+        if not command:
+            return None, "", timeout, "bad:خطوة detach محتاجة command"
+        return None, "اتشغّل مفصول: " + command, timeout, "detach:" + command
     return None, "", timeout, "bad:نوع خطوة مش معروف: " + kind
 
 
@@ -541,10 +546,39 @@ def _exec_ps(script: str, timeout: int):
     return code, _decode(out), _decode(err), time.time() - started
 
 
+DETACH_FLAGS = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+
+
+def _exec_detached(command: str, cwd=None) -> dict:
+    """بيشغّل أمر ويسيبه يشتغل لوحده: مفيش pipes ولا استنظار، فمش بيعطّل البرنامج.
+
+    ده اللي بيتستخدم لأي حاجة طويلة العمر (خادم، listener، برنامج خلفية):
+    العملية بتتفصل تمامًا، والبرنامج بيكمّل على طول.
+    """
+    started = time.time()
+    try:
+        if os.name != "nt":
+            subprocess.Popen(["/bin/sh", "-c", command], cwd=(str(cwd) if cwd else None),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        else:
+            flags = DETACH_FLAGS | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(command, cwd=(str(cwd) if cwd else None),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+        return {"type": "detach", "ok": True, "out": "اتشغّل مفصول: " + command, "err": "",
+                "code": 0, "ms": int((time.time() - started) * 1000)}
+    except Exception as exc:                          # noqa: BLE001
+        return {"type": "detach", "ok": False, "out": "", "err": "مش قادر أشغّله: %s" % exc,
+                "code": 1, "ms": int((time.time() - started) * 1000)}
+
+
 def _run_step(step: dict) -> dict:
     """خطوة واحدة في عملية لوحدها (الطريق الاحتياطي)."""
     body, label, timeout, special = _step_script(step)
     started = time.time()
+    if special.startswith("detach:"):
+        return _exec_detached(special.split(":", 1)[1], step.get("cwd"))
     if special.startswith("wait:"):
         time.sleep(int(special.split(":", 1)[1]) / 1000.0)
         return {"type": "wait", "ok": True, "out": label, "err": "", "code": 0,
