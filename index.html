@@ -135,11 +135,6 @@
   </div>
 
   <div class="card">
-    <h2>آخر الأوامر</h2>
-    <div id="history" class="muted">لسه مفيش حاجة اتنفّذت.</div>
-  </div>
-
-  <div class="card">
     <div class="row">
       <span class="grow muted">لو قفلت الصفحة دي، افتح <code>تشغيل.vbs</code> تاني وهترجع على نفس الشغل. اللوج في ملف <code>wug.log</code> جنب البرنامج.</span>
       <button id="quitBtn">اقفل البرنامج</button>
@@ -225,28 +220,7 @@ function render(){
   el("awakeBtn").textContent = state.keep_awake ? "مفعّل — دوس للإيقاف" : "متوقف — دوس للتفعيل";
   el("awakeBtn").className = state.keep_awake ? "ok" : "";
 
-  var history = el("history");
-  if(!state.history || !state.history.length){
-    history.innerHTML = '<div class="muted">لسه مفيش حاجة اتنفّذت.</div>';
-    return;
-  }
-  var html = "";
-  state.history.forEach(function(item){
-    var mark = item.ok ? "✅" : "❌";
-    html += '<details class="item"><summary>' + mark + " " + esc(item.title || ("أمر " + item.id))
-      + ' <span class="tag">' + fmt(item.at) + '</span>'
-      + (item.seconds ? ' <span class="tag">' + item.seconds + ' ث</span>' : '')
-      + "</summary>";
-    if(item.note) html += '<div class="muted">' + esc(item.note) + "</div>";
-    (item.steps || []).forEach(function(step, index){
-      html += '<div class="muted" style="margin-top:8px">' + (index + 1) + ") " + esc(step.type)
-        + (step.ok ? ' <span class="tag ok">تمام</span>' : ' <span class="tag bad">فشل</span>') + "</div>";
-      if(step.out) html += "<pre>" + esc(step.out) + "</pre>";
-      if(step.err) html += "<pre>" + esc(step.err) + "</pre>";
-    });
-    html += "</details>";
-  });
-  history.innerHTML = html;
+  // آخر الأوامر اتشالت من الصفحة عشان تبقى قصيرة
 }
 
 function refresh(){

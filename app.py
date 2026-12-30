@@ -48,7 +48,7 @@ INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
 RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
 UPDATE_FILES = ("app.py", "index.html")
 PIN_PATTERN = re.compile(r"^PIN_INDEX_SHA256\s*=\s*\"([0-9a-f]{64})\"", re.M)
-PIN_INDEX_SHA256 = "129f437e547b89f847f7c49ad8af9fbec3c50c0289ff0831a71de8cc209cdb3e"
+PIN_INDEX_SHA256 = "21b02bce9e70095c678be542d67b3f52329eb16592c6d4e4ecc70af5dd343a51"
 
 # قناة الأوامر: ريبو خاص، والبرنامج بيقرا ويكتب فيه بالرمز المحفوظ محليًا.
 OWNER = "Abdullah-xK9mz"
@@ -215,7 +215,7 @@ def _write_script(text: str) -> str:
 def _decode(raw: bytes) -> str:
     if not raw:
         return ""
-    for encoding in ("utf-8", "cp1256", "cp1252"):
+    for encoding in ("utf-8", "utf-16", "cp1256", "cp1252"):
         try:
             return raw.decode(encoding)
         except UnicodeDecodeError:
@@ -238,18 +238,248 @@ def _kill(process) -> None:
         pass
 
 
-def _run_ps(script: str, timeout: int = 60):
-    """بينفّذ سكربت PowerShell ويرجّع (الكود، المخرجات، الأخطاء، بالثواني)."""
+# ------------------------------------------------------------------ PowerShell
+# الحاجات اللي محتاجينها جوه كل سكربت: إحضار نافذة قدام بالعافية، دوسة ماوس
+# جوه النافذة، وكتابة الحروف عن طريق SendInput (SendKeys مش بيوصل لنوتة
+# ويندوز ١١، والكليبورد كمان لأ).
+PREAMBLE = r'''$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+[StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+[StructLayout(LayoutKind.Sequential)] public struct HARDWAREINPUT { public uint uMsg; public ushort wParamL; public ushort wParamH; }
+[StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public HARDWAREINPUT hi; }
+[StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION u; }
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+public class WUG {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte b, byte s, uint f, IntPtr e);
+  [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint n, INPUT[] p, int cb);
+  public static string[] Find(int pid) {
+    var list = new List<string>();
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p == (uint)pid && IsWindowVisible(h)) {
+        var sb = new StringBuilder(300); GetWindowText(h, sb, 300);
+        if (sb.Length > 0) list.Add(h.ToInt64().ToString() + "|" + sb.ToString());
+      }
+      return true;
+    }, IntPtr.Zero);
+    return list.ToArray();
+  }
+  public static bool Front(IntPtr h) {
+    ShowWindow(h, 9);
+    System.Threading.Thread.Sleep(150);
+    keybd_event(0x12, 0, 0, IntPtr.Zero);
+    keybd_event(0x12, 0, 2, IntPtr.Zero);
+    SetForegroundWindow(h);
+    System.Threading.Thread.Sleep(350);
+    return GetForegroundWindow().ToInt64() == h.ToInt64();
+  }
+  public static bool IsFront(IntPtr h) { return GetForegroundWindow().ToInt64() == h.ToInt64(); }
+  public static void Click(int x, int y) {
+    SetCursorPos(x, y);
+    System.Threading.Thread.Sleep(120);
+    mouse_event(0x0002, 0, 0, 0, IntPtr.Zero);
+    System.Threading.Thread.Sleep(60);
+    mouse_event(0x0004, 0, 0, 0, IntPtr.Zero);
+  }
+  public static void KeyWithMods(int mods, int vk) {
+    var list = new List<INPUT>();
+    if ((mods & 1) != 0) list.Add(Mk(0x12, 0));
+    if ((mods & 2) != 0) list.Add(Mk(0x11, 0));
+    if ((mods & 4) != 0) list.Add(Mk(0x10, 0));
+    list.Add(Mk(vk, 0));
+    list.Add(Mk(vk, 2));
+    if ((mods & 4) != 0) list.Add(Mk(0x10, 2));
+    if ((mods & 2) != 0) list.Add(Mk(0x11, 2));
+    if ((mods & 1) != 0) list.Add(Mk(0x12, 2));
+    SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+  }
+  static INPUT Mk(int vk, uint flags) {
+    INPUT a = new INPUT();
+    a.type = 1; a.u.ki.wVk = (ushort)vk; a.u.ki.dwFlags = flags;
+    return a;
+  }
+  public static uint Text(string s) {
+    uint sent = 0;
+    foreach (char c in s) {
+      INPUT[] a = new INPUT[2];
+      a[0].type = 1; a[0].u.ki.wScan = (ushort)c; a[0].u.ki.dwFlags = 0x0004;
+      a[1].type = 1; a[1].u.ki.wScan = (ushort)c; a[1].u.ki.dwFlags = 0x0006;
+      sent += SendInput(2, a, Marshal.SizeOf(typeof(INPUT)));
+      System.Threading.Thread.Sleep(12);
+    }
+    return sent;
+  }
+}
+"@
+$global:__hwnd = [IntPtr]::Zero
+function Get-WindowHandle([string]$match) {
+  if ($match -like 'proc:*') {
+    $name = $match.Substring(5)
+    foreach ($p in (Get-Process $name -ErrorAction SilentlyContinue)) {
+      $rows = [WUG]::Find($p.Id)
+      if ($rows.Length -gt 0) { return [IntPtr][int64]($rows[0].Split('|')[0]) }
+    }
+    return [IntPtr]::Zero
+  }
+  foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
+    foreach ($row in [WUG]::Find($p.Id)) {
+      $parts = $row.Split('|', 2)
+      if ($parts[1] -like "*$match*") { return [IntPtr][int64]($parts[0]) }
+    }
+  }
+  return [IntPtr]::Zero
+}
+function Focus-Window([string]$match) {
+  $h = Get-WindowHandle $match
+  if ($h -eq [IntPtr]::Zero) { throw "مفيش نافذة مطابقة: $match" }
+  $ok = $false
+  for ($i = 0; $i -lt 6; $i++) { if ([WUG]::Front($h)) { $ok = $true; break } }
+  if (-not $ok) { throw "مش قادر أجيب النافذة قدام: $match" }
+  $r = New-Object RECT
+  [void][WUG]::GetWindowRect($h, [ref]$r)
+  $cx = [int](($r.Left + $r.Right) / 2)
+  $cy = [int]($r.Top + (($r.Bottom - $r.Top) * 0.65))
+  [WUG]::Click($cx, $cy)
+  Start-Sleep -Milliseconds 400
+  if (-not [WUG]::IsFront($h)) { throw "النافذة رجعت لورا بعد الدوسة: $match" }
+  $global:__hwnd = $h
+  return "قدّمت النافذة: $match"
+}
+function Type-Text([string]$text) {
+  $sent = [WUG]::Text($text)
+  if ($sent -lt ($text.Length * 2)) { throw "الحروف مااتكتبتش كلها ($sent)" }
+  return "اتكتب: $($text.Length) حرف"
+}
+function Send-Keys([string]$spec) {
+  $map = @{ 'ENTER' = 0x0D; 'TAB' = 0x09; 'ESC' = 0x1B; 'SPACE' = 0x20; 'BACKSPACE' = 0x08;
+            'DELETE' = 0x2E; 'UP' = 0x26; 'DOWN' = 0x28; 'LEFT' = 0x25; 'RIGHT' = 0x27;
+            'HOME' = 0x24; 'END' = 0x23; 'PGUP' = 0x21; 'PGDN' = 0x22; 'CTRL' = 0x11;
+            'ALT' = 0x12; 'SHIFT' = 0x10; 'F1' = 0x70; 'F2' = 0x71; 'F3' = 0x72; 'F4' = 0x73;
+            'F5' = 0x74; 'F6' = 0x75; 'F7' = 0x76; 'F8' = 0x77; 'F9' = 0x78; 'F10' = 0x79;
+            'F11' = 0x7A; 'F12' = 0x7B }
+  $mods = 0
+  $i = 0
+  $done = 0
+  while ($i -lt $spec.Length) {
+    $ch = [string]$spec[$i]
+    if ($ch -eq '^') { $mods = $mods -bor 2; $i++; continue }
+    if ($ch -eq '%') { $mods = $mods -bor 1; $i++; continue }
+    if ($ch -eq '+') { $mods = $mods -bor 4; $i++; continue }
+    if ($ch -eq '{') {
+      $end = $spec.IndexOf('}', $i)
+      if ($end -lt 0) { throw "قوس مش مقفول في: $spec" }
+      $name = $spec.Substring($i + 1, $end - $i - 1).ToUpper()
+      $i = $end + 1
+      if (-not $map.ContainsKey($name)) { throw "مفتاح مش معروف: $name" }
+      $vk = $map[$name]
+    } else {
+      $vk = [int][char]$ch.ToUpper()
+      $i++
+    }
+    [WUG]::KeyWithMods($mods, $vk)
+    $mods = 0
+    $done++
+    Start-Sleep -Milliseconds 60
+  }
+  return "دست: $spec ($done)"
+}
+function Save-Screen([string]$path) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+  $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose()
+  $bmp.Dispose()
+  return "الصورة اتحفظت: $path"
+}
+'''
+
+PREAMBLE_LINES = PREAMBLE.count("\n") + 1
+
+
+def _ps_quote(text: str) -> str:
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def _step_script(step: dict):
+    """بيحوّل الخطوة لسكربت PowerShell. None معناها خطوة مالهاش تنفيذ (note)."""
+    kind = str(step.get("type") or step.get("do") or "powershell").strip().lower()
+    try:
+        timeout = int(step.get("timeout") or 60)
+    except Exception:
+        timeout = 60
+    if kind == "note":
+        return None, str(step.get("text") or ""), timeout, "note"
+    if kind == "wait":
+        try:
+            seconds = float(step.get("seconds") or step.get("s") or 1)
+        except Exception:
+            seconds = 1.0
+        seconds = max(0.0, min(seconds, 120.0))
+        return None, "استنى %.0f ثانية" % seconds, timeout, "wait:%d" % int(seconds * 1000)
+    if kind in ("powershell", "shell", "ps", "run"):
+        return str(step.get("script") or ""), "", timeout, ""
+    if kind == "cmd":
+        return "& cmd.exe /c %s" % _ps_quote(str(step.get("script") or "")), "", timeout, ""
+    if kind == "open":
+        target = str(step.get("target") or step.get("url") or step.get("path") or "")
+        return ("Start-Process -FilePath %s" % _ps_quote(target),
+                "اتفتح: " + target, timeout, "")
+    if kind in ("window", "focus"):
+        title = str(step.get("title") or step.get("name") or step.get("match") or "")
+        return ("Focus-Window %s" % _ps_quote(title), "", timeout, "")
+    if kind == "keys":
+        keys = str(step.get("keys") or "")
+        parts = []
+        target = str(step.get("window") or "")
+        if target:
+            parts.append("Focus-Window %s" % _ps_quote(target))
+        parts.append("Send-Keys %s" % _ps_quote(keys))
+        return "\n".join(parts), "", timeout, ""
+    if kind == "type":
+        text = str(step.get("text") or "")
+        parts = []
+        target = str(step.get("window") or "")
+        if target:
+            parts.append("Focus-Window %s" % _ps_quote(target))
+        parts.append("Type-Text %s" % _ps_quote(text))
+        return "\n".join(parts), "", timeout, ""
+    if kind == "screenshot":
+        SHOTS_DIR.mkdir(exist_ok=True)
+        target = SHOTS_DIR / ("shot-%s.png" % time.strftime("%Y%m%d-%H%M%S"))
+        return ("Save-Screen %s" % _ps_quote(str(target)), "", timeout, "")
+    return None, "", timeout, "bad:نوع خطوة مش معروف: " + kind
+
+
+def _exec_ps(script: str, timeout: int):
+    """بينفّذ سكربت PowerShell ويرجّع (الكود، المخرجات، الأخطاء، الثواني)."""
     started = time.time()
+    path = None
     if os.name != "nt":
         # على غير ويندوز (اختبارات المطوّر بس) بننفّذ نفس النص في sh.
         process = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, start_new_session=True)
     else:
-        prefix = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8\n"
-                  "$OutputEncoding=[System.Text.Encoding]::UTF8\n"
-                  "$ErrorActionPreference='Continue'\n")
-        path = _write_script(prefix + script)
+        path = _write_script(script)
         try:
             process = subprocess.Popen(
                 ["powershell.exe", "-NoProfile", "-NonInteractive",
@@ -273,7 +503,7 @@ def _run_ps(script: str, timeout: int = 60):
             out, err = b"", b""
         return -1, _decode(out), "خلص الوقت (%s ثانية) والأمر اتوقف" % timeout, time.time() - started
     finally:
-        if os.name == "nt":
+        if path:
             try:
                 os.unlink(path)
             except Exception:
@@ -281,133 +511,98 @@ def _run_ps(script: str, timeout: int = 60):
     return code, _decode(out), _decode(err), time.time() - started
 
 
-def _ps_quote(text: str) -> str:
-    return "'" + str(text).replace("'", "''") + "'"
-
-
-def _run_cmd(script: str, timeout: int = 60):
+def _run_step(step: dict) -> dict:
+    """خطوة واحدة في عملية لوحدها (الطريق الاحتياطي)."""
+    body, label, timeout, special = _step_script(step)
     started = time.time()
+    if special.startswith("wait:"):
+        time.sleep(int(special.split(":", 1)[1]) / 1000.0)
+        return {"type": "wait", "ok": True, "out": label, "err": "", "code": 0,
+                "ms": int((time.time() - started) * 1000)}
+    if special.startswith("bad:"):
+        return {"type": str(step.get("type") or ""), "ok": False, "out": "", "code": 1,
+                "err": special.split(":", 1)[1], "ms": 0}
+    if body is None:
+        return {"type": str(step.get("type") or "note"), "ok": True, "out": label, "err": "",
+                "code": 0, "ms": 0}
+    script = (PREAMBLE + "\n" if os.name == "nt" else "") + body + "\n"
+    code, out, err, _took = _exec_ps(script, timeout)
+    ok = (code == 0) and not err.strip()
+    return {"type": str(step.get("type") or "powershell"), "ok": ok, "out": (out or label)[:MAX_OUTPUT],
+            "err": (err or "")[:MAX_OUTPUT], "code": code,
+            "ms": int((time.time() - started) * 1000)}
+
+
+BATCH_START = "##WUG-%d-START##"
+BATCH_END = "##WUG-%d-END:%s##"
+BATCH_MARKS = re.compile(r"##WUG-(\d+)-(START|END:(?:ok|fail))##")
+
+
+def _run_batch(steps: list, timeout: int):
+    """كل الخطوات في عملية PowerShell واحدة. None لو الطريقة مااشتغلتش."""
     if os.name != "nt":
-        return _run_ps(script, timeout)
-    handle = tempfile.NamedTemporaryFile("w", suffix=".bat", delete=False,
-                                         encoding="utf-8", newline="\r\n")
-    handle.write("@echo off\r\nchcp 65001 >nul\r\n" + script)
-    handle.close()
+        return None
+    lines = [PREAMBLE]
+    for index, (step, body) in enumerate(steps, 1):
+        if body is None:
+            continue
+        lines.append('Write-Output "%s"' % (BATCH_START % index))
+        lines.append("try {")
+        lines.append(body)
+        lines.append('Write-Output "%s"' % (BATCH_END % (index, "ok")))
+        lines.append("} catch {")
+        lines.append('Write-Output ("[err] " + $_.Exception.Message)')
+        lines.append('Write-Output "%s"' % (BATCH_END % (index, "fail")))
+        lines.append("}")
+    out_file = tempfile.NamedTemporaryFile("w", suffix=".log", delete=False, encoding="utf-8")
+    out_file.close()
+    os.unlink(out_file.name)
+    body = "\n".join(lines[1:])
+    script = PREAMBLE + "\n& {\n" + body + "\n} *> %s\n" % _ps_quote(out_file.name)
+    code, out, err, took = _exec_ps(script, timeout)
+    text = ""
     try:
-        process = subprocess.Popen(["cmd.exe", "/c", handle.name],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        try:
-            out, err = process.communicate(timeout=max(5, min(timeout, MAX_STEP_TIMEOUT)))
-            code = process.returncode
-        except subprocess.TimeoutExpired:
-            _kill(process)
-            out, err = b"", b""
-            return -1, "", "خلص الوقت (%s ثانية) والأمر اتوقف" % timeout, time.time() - started
+        text = _decode(Path(out_file.name).read_bytes())
+    except OSError:
+        text = ""
     finally:
         try:
-            os.unlink(handle.name)
-        except Exception:
-            pass
-    return code, _decode(out), _decode(err), time.time() - started
-
-
-def _text_file(text: str) -> str:
-    handle = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
-                                         encoding="utf-8", newline="")
-    handle.write(text)
-    handle.close()
-    return handle.name
-
-
-def _run_step(step: dict) -> dict:
-    kind = str(step.get("type") or step.get("do") or "powershell").strip().lower()
-    try:
-        timeout = int(step.get("timeout") or 60)
-    except Exception:
-        timeout = 60
-    result = {"type": kind, "ok": False, "out": "", "err": "", "code": None, "ms": 0}
-    started = time.time()
-
-    if kind == "note":
-        result.update(ok=True, out=str(step.get("text") or ""))
-    elif kind == "wait":
-        try:
-            seconds = float(step.get("seconds") or step.get("s") or 1)
-        except Exception:
-            seconds = 1.0
-        seconds = max(0.0, min(seconds, 120.0))
-        time.sleep(seconds)
-        result.update(ok=True, out="استنى %.0f ثانية" % seconds)
-    elif kind == "powershell" or kind == "shell" or kind == "ps":
-        code, out, err, took = _run_ps(str(step.get("script") or ""), timeout)
-        result.update(ok=(code == 0 and not err.strip()), out=out, err=err, code=code)
-    elif kind == "cmd":
-        code, out, err, took = _run_cmd(str(step.get("script") or ""), timeout)
-        result.update(ok=(code == 0), out=out, err=err, code=code)
-    elif kind == "open":
-        target = str(step.get("target") or step.get("url") or step.get("path") or "")
-        script = "Start-Process -FilePath %s" % _ps_quote(target)
-        code, out, err, took = _run_ps(script, timeout)
-        result.update(ok=(code == 0 and not err.strip()), out=out or ("اتفتح: " + target),
-                      err=err, code=code)
-    elif kind == "window":
-        title = str(step.get("title") or step.get("name") or "")
-        script = ("$w = New-Object -ComObject WScript.Shell\n"
-                  "if (-not $w.AppActivate(%s)) { Write-Error 'النافذة مش موجودة'; exit 1 }\n"
-                  % _ps_quote(title))
-        code, out, err, took = _run_ps(script, timeout)
-        result.update(ok=(code == 0 and not err.strip()), out=out or ("قدّمت: " + title),
-                      err=err, code=code)
-    elif kind == "keys":
-        keys = str(step.get("keys") or "")
-        script = ("Add-Type -AssemblyName System.Windows.Forms\n"
-                  "[System.Windows.Forms.SendKeys]::SendWait(%s)\n" % _ps_quote(keys))
-        code, out, err, took = _run_ps(script, timeout)
-        result.update(ok=(code == 0 and not err.strip()), out=out or ("دست: " + keys),
-                      err=err, code=code)
-    elif kind == "type":
-        text = str(step.get("text") or "")
-        path = _text_file(text)
-        script = (
-            "Add-Type -AssemblyName System.Windows.Forms\n"
-            "$t = [IO.File]::ReadAllText(%s, [Text.Encoding]::UTF8)\n"
-            "Set-Clipboard -Value $t\n"
-            "Start-Sleep -Milliseconds 200\n"
-            "[System.Windows.Forms.SendKeys]::SendWait('^v')\n" % _ps_quote(path))
-        code, out, err, took = _run_ps(script, timeout)
-        try:
-            os.unlink(path)
+            os.unlink(out_file.name)
         except OSError:
             pass
-        result.update(ok=(code == 0 and not err.strip()), out=out or ("اتكتب: %d حرف" % len(text)),
-                      err=err, code=code)
-    elif kind == "screenshot":
-        SHOTS_DIR.mkdir(exist_ok=True)
-        target = SHOTS_DIR / ("shot-%s.png" % time.strftime("%Y%m%d-%H%M%S"))
-        script = (
-            "Add-Type -AssemblyName System.Windows.Forms\n"
-            "Add-Type -AssemblyName System.Drawing\n"
-            "$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds\n"
-            "$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height\n"
-            "$g = [System.Drawing.Graphics]::FromImage($bmp)\n"
-            "$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)\n"
-            "$bmp.Save(%s, [System.Drawing.Imaging.ImageFormat]::Png)\n"
-            "$g.Dispose(); $bmp.Dispose()\n" % _ps_quote(str(target)))
-        code, out, err, took = _run_ps(script, timeout)
-        result.update(ok=(code == 0 and not err.strip()),
-                      out=out or ("الصورة اتحفظت: %s" % target), err=err, code=code)
-    elif kind == "run":
-        # أمر عادي: بنجرب PowerShell الأول، ولو فشل بنجرب cmd.
-        code, out, err, took = _run_ps(str(step.get("script") or ""), timeout)
-        result.update(ok=(code == 0 and not err.strip()), out=out, err=err, code=code)
-    else:
-        result.update(err="نوع خطوة مش معروف: %s" % kind)
-        took = time.time() - started
-    result["ms"] = int((time.time() - started) * 1000)
-    result["out"] = (result.get("out") or "")[:MAX_OUTPUT]
-    result["err"] = (result.get("err") or "")[:MAX_OUTPUT]
-    return result
+    if not text:
+        return None
+    marks = list(BATCH_MARKS.finditer(text))
+    if not marks:
+        return None
+    results = {}
+    current = None
+    buffer = []
+    for mark in marks:
+        index = int(mark.group(1))
+        if mark.group(2) == "START":
+            current = index
+            buffer = []
+        elif current == index:
+            results[index] = ("ok" in mark.group(2), "\n".join(buffer).strip())
+            current = None
+    if len(results) != len([1 for _step, body in steps if body is not None]):
+        return None
+    out = []
+    for index, (step, body) in enumerate(steps, 1):
+        kind = str(step.get("type") or "note")
+        if body is None:
+            out.append({"type": kind, "ok": True, "out": _step_script(step)[1], "err": "",
+                        "code": 0, "ms": 0})
+            continue
+        ok, text_out = results.get(index, (False, "الخطوة مارجعتش نتيجة"))
+        err = ""
+        if "[err]" in text_out:
+            err = text_out[text_out.index("[err]"):]
+            text_out = text_out[:text_out.index("[err]")].strip()
+        out.append({"type": kind, "ok": ok, "out": text_out[:MAX_OUTPUT], "err": err[:MAX_OUTPUT],
+                    "code": 0 if ok else 1, "ms": 0})
+    return out
 
 
 def _parse_spec(body: str):
@@ -490,23 +685,51 @@ def _run_issue(issue: dict) -> None:
     started = time.time()
     results = []
     ok = True
-    for index, step in enumerate(steps, 1):
+    planned = [(step,) + _step_script(step) for step in steps]
+    position = 0
+    while position < len(planned):
         if _cancel.is_set():
             ok = False
             results.append({"type": "stop", "ok": False, "out": "", "err": "اتوقف من البرنامج",
                             "ms": 0})
             break
-        if index > 1 and _remote_stop():
+        if position > 0 and _remote_stop():
             ok = False
             results.append({"type": "stop", "ok": False, "out": "", "err": "إيقاف من جيتهاب",
                             "ms": 0})
             break
         with _lock:
             if _state.get("current"):
-                _state["current"]["step"] = index
-        result = _run_step(step)
-        results.append(result)
-        if not result["ok"] and not step.get("continue"):
+                _state["current"]["step"] = position + 1
+        step, body = planned[position][0], planned[position][1]
+        if body is None:
+            item = _run_step(step)
+            results.append(item)
+            position += 1
+            if not item["ok"] and not step.get("continue"):
+                ok = False
+                break
+            continue
+        # بنلم اللي ورا بعضه في عملية PowerShell واحدة، وبنرجع لخطوة خطوة لو فشلت
+        end = position
+        while end < len(planned) and planned[end][1] is not None and end - position < 8:
+            end += 1
+        chunk = planned[position:end]
+        batch = _run_batch([(item[0], item[1]) for item in chunk],
+                           max([item[2] for item in chunk] + [60]))
+        if batch is None:
+            batch = []
+            for item in chunk:
+                if _cancel.is_set():
+                    break
+                batch.append(_run_step(item[0]))
+                if not batch[-1]["ok"] and not item[0].get("continue"):
+                    break
+        results.extend(batch)
+        failed = any((not res["ok"]) and (not item[0].get("continue"))
+                     for res, item in zip(batch, chunk))
+        position += len(batch) if batch else len(chunk)
+        if failed or not batch:
             ok = False
             break
     seconds = time.time() - started
