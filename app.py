@@ -1216,8 +1216,9 @@ def _autostart_sync() -> None:
 # F9 و Ctrl+Shift+L متسجلين على ويندوز كله، فبيشتغلوا وانت في أي برنامج — حتى لو
 # المتصفح مقفول. الضغطة بتفتح صفحة البرنامج. لو مفتاح محجوز لبرنامج تاني بنقولها
 # في الصفحة بسطر واحد بدل ما نفشل من غير ما حد يعرف.
-_hotkey = {"f9": False, "ctrl_l": False, "error": "", "last": 0.0}
+_hotkey = {"f9": False, "ctrl_l": False, "error": "", "last": 0.0, "retry_at": 0.0}
 HOTKEY_GAP = 0.6
+HOTKEY_RETRY = 60          # ثانية: نعيد المحاولة لو المفتاح كان محجوز
 
 
 def _hotkey_open_page() -> None:
@@ -1236,11 +1237,21 @@ def _hotkey_release(user32) -> None:
             pass
 
 
-def _hotkey_register(user32) -> None:
-    """بيسجّل المفتاحين وبيحدّث الحالة اللي الصفحة بتقراها."""
+def _hotkey_register(user32) -> bool:
+    """بيسجّل المفتاحين وبيحدّث الحالة اللي الصفحة بتقراها.
+
+    بنجرّب تلات مرات: بعد التحديث النسخة القديمة ممكن تكون لسه بتقفل ولسه
+    ماسكة المفاتيح، فالضغطة الأولى بتفشل من غير سبب حقيقي.
+    """
     MOD_NOREPEAT = 0x4000
-    f9 = bool(user32.RegisterHotKey(None, 3, MOD_NOREPEAT, 0x78))                  # VK_F9
-    ctrl_l = bool(user32.RegisterHotKey(None, 4, 0x0002 | 0x0004 | MOD_NOREPEAT, 0x4C))  # VK_L
+    f9 = ctrl_l = False
+    for attempt in range(3):
+        f9 = bool(user32.RegisterHotKey(None, 3, MOD_NOREPEAT, 0x78))                  # VK_F9
+        ctrl_l = bool(user32.RegisterHotKey(None, 4, 0x0002 | 0x0004 | MOD_NOREPEAT, 0x4C))  # VK_L
+        if f9 and ctrl_l:
+            break
+        if attempt < 2:
+            time.sleep(1.5)
     problem = ""
     if not f9 and not ctrl_l:
         problem = "F9 وCtrl+Shift+L محجوزين لبرنامج تاني"
@@ -1254,6 +1265,7 @@ def _hotkey_register(user32) -> None:
         _hotkey["error"] = problem
     log("hotkeys: F9 %s, Ctrl+Shift+L %s" % ("ok" if f9 else "taken",
                                              "ok" if ctrl_l else "taken"))
+    return bool(f9 or ctrl_l)
 
 
 def _hotkey_loop() -> None:
@@ -1272,8 +1284,16 @@ def _hotkey_loop() -> None:
                 ticks = 20
                 wanted = bool(_conf_read().get("hotkeys"))
                 if wanted and not registered:
-                    _hotkey_register(user32)
                     registered = True
+                    if not _hotkey_register(user32):
+                        _hotkey["retry_at"] = time.time() + HOTKEY_RETRY
+                elif wanted and registered and _hotkey["retry_at"] and \
+                        time.time() >= _hotkey["retry_at"]:
+                    # مفتاح كان محجوز وقت التشغيل: بنجرّب تاني كل دقيقة
+                    if _hotkey_register(user32):
+                        _hotkey["retry_at"] = 0.0
+                    else:
+                        _hotkey["retry_at"] = time.time() + HOTKEY_RETRY
                 elif not wanted and registered:
                     _hotkey_release(user32)
                     registered = False
@@ -1281,6 +1301,7 @@ def _hotkey_loop() -> None:
                         _hotkey["f9"] = False
                         _hotkey["ctrl_l"] = False
                         _hotkey["error"] = ""
+                        _hotkey["retry_at"] = 0.0
             ticks -= 1
             # PeekMessage بدل GetMessage عشان اللوب يقدر يتابع الإعداد وهو شغال
             while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
