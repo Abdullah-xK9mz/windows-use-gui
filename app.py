@@ -1098,13 +1098,13 @@ def _quit_soon() -> None:
 
 
 def _restart_soon() -> None:
-    """بيقفل السيرفر الأول عشان البورت يفضى، وبعدها بيفتح النسخة الجديدة."""
-    time.sleep(0.8)
-    try:
-        _server["ref"].shutdown()
-    except Exception:
-        pass
-    time.sleep(0.6)
+    """بيفتح النسخة الجديدة الأول، وبعدها يقفل السيرفر عشان البورت يفضى.
+
+    الترتيب ده مقصود: لو السيرفر اتقفل قبل ما النسخة الجديدة تفتح، ومحصلش
+    حاجة بعدها (زي ما حصل)، البرنامج بيقعد مقفول. كده لو أي حاجة فشلت بعد
+    كده، النسخة الجديدة تكون شغالة بالفعل.
+    """
+    time.sleep(0.5)
     env = dict(os.environ)
     env["WINDOWS_USE_GUI_PORT"] = str(_port["value"])
     env["WINDOWS_USE_GUI_RESTART"] = "1"
@@ -1118,8 +1118,14 @@ def _restart_soon() -> None:
         subprocess.Popen([sys.executable, str(APP_FILE)], cwd=str(BASE_DIR), env=env,
                          creationflags=flags, close_fds=True)
     except Exception as exc:
+        # مش قادرين نفتح النسخة الجديدة: نسيب النسخة القديمة شغالة زي ما هي
         log("restart failed: %s" % exc)
         return
+    time.sleep(0.3)
+    try:
+        _server["ref"].shutdown()
+    except Exception:
+        pass
     _restart.set()
 
 
