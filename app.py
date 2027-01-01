@@ -49,7 +49,7 @@ INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
 RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
 UPDATE_FILES = ("app.py", "index.html")
 PIN_PATTERN = re.compile(r"^PIN_INDEX_SHA256\s*=\s*\"([0-9a-f]{64})\"", re.M)
-PIN_INDEX_SHA256 = "7d82acebcce3c182eada6d7d3f6d7c1af989b0608503243b538886502d752334"
+PIN_INDEX_SHA256 = "16f8da8b3b127a7ecf2eebbebe13ba1f03d6e4cdcb279c2b0fa217d54f196f87"
 
 # قناة الأوامر: ريبو خاص، والبرنامج بيقرا ويكتب فيه بالرمز المحفوظ محليًا.
 OWNER = "Abdullah-xK9mz"
@@ -1056,6 +1056,9 @@ def _restart_soon() -> None:
     env = dict(os.environ)
     env["WINDOWS_USE_GUI_PORT"] = str(_port["value"])
     env["WINDOWS_USE_GUI_RESTART"] = "1"
+    if _background():
+        # النسخة الجديدة تفضل في الخلفية برضه، ما تفتحش تاب متصفح لوحدها
+        env["WINDOWS_USE_GUI_BACKGROUND"] = "1"
     flags = 0
     if os.name == "nt":
         flags = 0x00000008 | 0x00000200
@@ -1119,7 +1122,12 @@ BACKGROUND_VBS_TEXT = (
     "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
     "Set sh = CreateObject(\"WScript.Shell\")\r\n"
     "folder = fso.GetParentFolderName(WScript.ScriptFullName)\r\n"
+    "' Two signals for background mode: the env var, and a marker file the\r\n"
+    "' program deletes when it starts (works even if the env var is not passed on).\r\n"
+    "On Error Resume Next\r\n"
     "sh.Environment(\"Process\")(\"WINDOWS_USE_GUI_BACKGROUND\") = \"1\"\r\n"
+    "fso.CreateTextFile(folder & \"\\.autostart\", True).Close\r\n"
+    "On Error GoTo 0\r\n"
     "sh.Run \"\"\"\" & folder & \"\\start.bat\"\" --quiet\", 0, False\r\n"
 )
 
@@ -1281,7 +1289,7 @@ def _hotkey_loop() -> None:
                     if now - _hotkey["last"] >= HOTKEY_GAP:
                         _hotkey["last"] = now
                         threading.Thread(target=_hotkey_open_page, daemon=True).start()
-            time.sleep(0.1)
+            time.sleep(0.2)
     except Exception as exc:                        # noqa: BLE001
         log("hotkey loop failed: %s" % exc)
     finally:
@@ -1494,10 +1502,34 @@ def _instance_lock():
     return None
 
 
-def _background() -> bool:
+_background_flag = {"value": None}
+
+
+def _detect_background() -> bool:
+    """هل البرنامج اتشغّل في الخلفية (من غير تاب متصفح)؟
+
+    تلات علامات: الباراميتر، متغيّر البيئة اللي background.vbs بيحطه، وملف
+    .autostart اللي نفس الملف بيكتبه — عشان الخلفية تشتغل حتى لو ويندوز
+    مارّرش متغيّر البيئة للعملية الجديدة.
+    """
     if "--background" in sys.argv:
         return True
-    return os.environ.get("WINDOWS_USE_GUI_BACKGROUND") == "1"
+    if os.environ.get("WINDOWS_USE_GUI_BACKGROUND") == "1":
+        return True
+    flag = BASE_DIR / ".autostart"
+    if flag.exists():
+        try:
+            flag.unlink()
+        except OSError:
+            pass
+        return True
+    return False
+
+
+def _background() -> bool:
+    if _background_flag["value"] is None:
+        _background_flag["value"] = _detect_background()
+    return _background_flag["value"]
 
 
 def _browser_exe() -> str:
