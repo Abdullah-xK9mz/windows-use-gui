@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import hashlib
 import json
@@ -48,7 +49,7 @@ INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
 RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
 UPDATE_FILES = ("app.py", "index.html")
 PIN_PATTERN = re.compile(r"^PIN_INDEX_SHA256\s*=\s*\"([0-9a-f]{64})\"", re.M)
-PIN_INDEX_SHA256 = "f12ac64d69bb2c9f632e7b7462e95fdda3317403e5b52af65c0ef1da0870af6b"
+PIN_INDEX_SHA256 = "7d82acebcce3c182eada6d7d3f6d7c1af989b0608503243b538886502d752334"
 
 # قناة الأوامر: ريبو خاص، والبرنامج بيقرا ويكتب فيه بالرمز المحفوظ محليًا.
 OWNER = "Abdullah-xK9mz"
@@ -107,6 +108,8 @@ def _conf_read() -> dict:
     conf = {
         "interval": DEFAULT_INTERVAL,
         "keep_awake": True,
+        "autostart": True,        # يفتح مع ويندوز، في الخلفية من غير تاب متصفح
+        "hotkeys": True,          # F9 و Ctrl+Shift+L على ويندوز كله
         "history": [],
         "done": [],
     }
@@ -115,6 +118,8 @@ def _conf_read() -> dict:
         conf["interval"] = max(MIN_INTERVAL, min(MAX_INTERVAL, int(conf["interval"])))
     except Exception:
         conf["interval"] = DEFAULT_INTERVAL
+    for flag in ("keep_awake", "autostart", "hotkeys"):
+        conf[flag] = bool(conf.get(flag))
     if not isinstance(conf["history"], list):
         conf["history"] = []
     if not isinstance(conf["done"], list):
@@ -212,10 +217,17 @@ def _write_script(text: str) -> str:
     return handle.name
 
 
+def _ctrl_count(text: str) -> int:
+    """عدد الحروف الغريبة اللي مش المفروض تطلع في مخرجات أمر."""
+    return sum(1 for ch in text if ord(ch) < 32 and ch not in "\t\r\n")
+
+
 def _decode(raw: bytes) -> str:
     """بيقرا مخرجات PowerShell مهما كان الترميز اللي كتبت بيه."""
     if not raw:
         return ""
+    if raw.startswith(b"\xef\xbb\xbf"):          # علامة UTF-8 في الأول: بتتشال
+        raw = raw[3:]
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         try:
             return raw.decode("utf-16")
@@ -223,14 +235,20 @@ def _decode(raw: bytes) -> str:
             pass
     try:
         text = raw.decode("utf-8")
-        if "\x00" in text:                 # ملف UTF-16 من غير علامة في الأول
-            try:
-                return raw.decode("utf-16-le")
-            except UnicodeDecodeError:
-                return text
-        return text
     except UnicodeDecodeError:
-        pass
+        text = None
+    if text is not None:
+        # ملف UTF-16 من غير علامة في الأول: حروفه بتطلع كنترول في UTF-8،
+        # فبنجرّب UTF-16 ونختار اللي فيه كنترول أقل.
+        bad = _ctrl_count(text)
+        if bad and len(raw) % 2 == 0:
+            try:
+                other = raw.decode("utf-16-le")
+                if _ctrl_count(other) < bad:
+                    return other
+            except UnicodeDecodeError:
+                pass
+        return text
     for encoding in ("cp1256", "cp1252"):
         try:
             return raw.decode(encoding)
@@ -591,7 +609,8 @@ def _run_step(step: dict) -> dict:
                 "code": 0, "ms": 0}
     script = (PREAMBLE + "\n" if os.name == "nt" else "") + body + "\n"
     code, out, err, _took = _exec_ps(script, timeout)
-    ok = (code == 0) and not err.strip()
+    # الكود هو الحكم: أمر ناجح ممكن يكتب تحذير على stderr، وده ما يخليش الخطوة فاشلة.
+    ok = (code == 0)
     return {"type": str(step.get("type") or "powershell"), "ok": ok, "out": (out or label)[:MAX_OUTPUT],
             "err": (err or "")[:MAX_OUTPUT], "code": code,
             "ms": int((time.time() - started) * 1000)}
@@ -600,6 +619,50 @@ def _run_step(step: dict) -> dict:
 BATCH_START = "##WUG-%d-START##"
 BATCH_END = "##WUG-%d-END:%s##"
 BATCH_MARKS = re.compile(r"##WUG-(\d+)-(START|END:(?:ok|fail))##")
+
+
+def _parse_batch_text(text: str, steps: list):
+    """بيقرا مخرجات الدفعة ويرجّع نتيجة كل خطوة.
+
+    None معناها إن مفيش خطوة اشتغلت خالص (ساعتها بنرجع لخطوة خطوة).
+    لو خطوة بدأت ومارجعتش علامة نهاية، معناها اتقطعت (خلص الوقت مثلًا)،
+    وبنعلّمها فاشلة بدل ما نعيد تنفيذ اللي اشتغل قبلها.
+    """
+    marks = list(BATCH_MARKS.finditer(text or ""))
+    if not marks:
+        return None
+    found = {}
+    opened = {}
+    for mark in marks:
+        index = int(mark.group(1))
+        if mark.group(2) == "START":
+            opened[index] = mark.end()
+            continue
+        begin = opened.pop(index, None)
+        piece = text[begin:mark.start()] if begin is not None else ""
+        found[index] = ("ok" in mark.group(2), piece.strip())
+    for index, begin in opened.items():
+        found[index] = (False, text[begin:].strip() + "\n[err] الخطوة اتقطعت (خلص الوقت)")
+    out = []
+    for index, (step, body) in enumerate(steps, 1):
+        kind = str(step.get("type") or "note")
+        if body is None:
+            out.append({"type": kind, "ok": True, "out": _step_script(step)[1], "err": "",
+                        "code": 0, "ms": 0})
+            continue
+        if index not in found:
+            out.append({"type": kind, "ok": False, "out": "",
+                        "err": "الخطوة مكمّلتش (اللي قبلها فشل أو الوقت خلص)",
+                        "code": 1, "ms": 0})
+            continue
+        ok, text_out = found[index]
+        err = ""
+        if "[err]" in text_out:
+            err = text_out[text_out.index("[err]"):]
+            text_out = text_out[:text_out.index("[err]")].strip()
+        out.append({"type": kind, "ok": ok, "out": text_out[:MAX_OUTPUT], "err": err[:MAX_OUTPUT],
+                    "code": 0 if ok else 1, "ms": 0})
+    return out
 
 
 def _run_batch(steps: list, timeout: int):
@@ -617,6 +680,9 @@ def _run_batch(steps: list, timeout: int):
         lines.append("} catch {")
         lines.append('Write-Output ("[err] " + $_.Exception.Message)')
         lines.append('Write-Output "%s"' % (BATCH_END % (index, "fail")))
+        if not step.get("continue"):
+            # زي التنفيذ خطوة خطوة: أول خطوة تفشل بتوقف اللي بعدها
+            lines.append("throw")
         lines.append("}")
     out_file = tempfile.NamedTemporaryFile("w", suffix=".log", delete=False, encoding="utf-8")
     out_file.close()
@@ -624,47 +690,17 @@ def _run_batch(steps: list, timeout: int):
     body = "\n".join(lines[1:])
     script = PREAMBLE + "\n& {\n" + body + "\n} *> %s\n" % _ps_quote(out_file.name)
     code, out, err, took = _exec_ps(script, timeout)
-    text = ""
     try:
         text = _decode(Path(out_file.name).read_bytes())
     except OSError:
-        text = ""
+        # الملف اتقري قبل كده ومقدرناش نقراه: مش آمن نعيد التنفيذ
+        text = "##WUG-1-START##\n[err] مش قادر أقرا نتيجة الخطوات\n##WUG-1-END:fail##"
     finally:
         try:
             os.unlink(out_file.name)
         except OSError:
             pass
-    if not text:
-        return None
-    marks = list(BATCH_MARKS.finditer(text))
-    if not marks:
-        return None
-    results = {}
-    starts = {}
-    for mark in marks:
-        index = int(mark.group(1))
-        if mark.group(2) == "START":
-            starts[index] = mark.end()
-        elif index in starts:
-            body_text = text[starts.pop(index):mark.start()].strip()
-            results[index] = ("ok" in mark.group(2), body_text)
-    if len(results) != len([1 for _step, body in steps if body is not None]):
-        return None
-    out = []
-    for index, (step, body) in enumerate(steps, 1):
-        kind = str(step.get("type") or "note")
-        if body is None:
-            out.append({"type": kind, "ok": True, "out": _step_script(step)[1], "err": "",
-                        "code": 0, "ms": 0})
-            continue
-        ok, text_out = results.get(index, (False, "الخطوة مارجعتش نتيجة"))
-        err = ""
-        if "[err]" in text_out:
-            err = text_out[text_out.index("[err]"):]
-            text_out = text_out[:text_out.index("[err]")].strip()
-        out.append({"type": kind, "ok": ok, "out": text_out[:MAX_OUTPUT], "err": err[:MAX_OUTPUT],
-                    "code": 0 if ok else 1, "ms": 0})
-    return out
+    return _parse_batch_text(text, steps)
 
 
 def _parse_spec(body: str):
@@ -712,7 +748,8 @@ def _summary_ar(results: list, ok: bool, seconds: float) -> str:
     lines = ["### " + head, ""]
     for index, item in enumerate(results, 1):
         mark = "✅" if item["ok"] else "❌"
-        lines.append("%d. `%s` %s (%.1f ثانية)" % (index, item["type"], mark, item["ms"] / 1000.0))
+        took = " (%.1f ثانية)" % (item["ms"] / 1000.0) if item.get("ms") else ""
+        lines.append("%d. `%s` %s%s" % (index, item["type"], mark, took))
     for index, item in enumerate(results, 1):
         if not item.get("out") and not item.get("err"):
             continue
@@ -803,9 +840,10 @@ def _run_issue_inner(issue: dict) -> None:
                 if not batch[-1]["ok"] and not item[0].get("continue"):
                     break
         results.extend(batch)
+        # أول خطوة فشلت (ومش مكتوب عليها continue) بتوقف اللي بعدها
         failed = any((not res["ok"]) and (not item[0].get("continue"))
                      for res, item in zip(batch, chunk))
-        position += len(batch) if batch else len(chunk)
+        position += len(batch)
         if failed or not batch:
             ok = False
             break
@@ -955,6 +993,16 @@ def _update_check() -> str:
     return "pending"
 
 
+def _update_message(result: str) -> str:
+    """رسالة قصيرة للصفحة عن نتيجة فحص التحديث."""
+    if result == "pending":
+        return "فيه نسخة جديدة جاهزة"
+    if result == "same":
+        return "إنت على آخر نسخة"
+    detail = result.split(":", 1)[-1].strip()
+    return "مش قادر أفحص دلوقتي: " + detail if detail else "مش قادر أفحص دلوقتي"
+
+
 def _update_apply() -> str:
     with _lock:
         pending = (_state.get("update") or {}).get("pending") or {}
@@ -982,8 +1030,10 @@ def _update_apply() -> str:
         log("update write failed: %s" % exc)
         return "مش قادر أكتب الملفات"
     log("updated to %s" % hashes["app.py"][:8])
+    with _lock:
+        _state["update"] = None
     threading.Thread(target=_restart_soon, daemon=True).start()
-    return "تمام"
+    return "تمام — البرنامج بيعيد نفسه بالنسخة الجديدة"
 
 
 def _quit_soon() -> None:
@@ -1056,6 +1106,190 @@ def _awake_loop() -> None:
         time.sleep(45)
 
 
+# ------------------------------------------------------------------ التشغيل مع ويندوز
+# البرنامج بيحط اختصار في مجلد Startup بتاع ويندوز. الاختصار بيشغّل ملف
+# background.vbs صغير (بيتكتب هنا وقت التشغيل) عشان يقوم من غير نافذة أوامر
+# ومن غير تاب متصفح، والصفحة تتفتح من الاختصار F9 وقت ما يحتاجها.
+BACKGROUND_VBS = BASE_DIR / "background.vbs"
+STARTUP_LINK_NAME = "windows-use-gui.lnk"
+BACKGROUND_VBS_TEXT = (
+    "Option Explicit\r\n"
+    "' Starts windows-use-gui with Windows: no console window, no browser tab.\r\n"
+    "Dim fso, sh, folder\r\n"
+    "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
+    "Set sh = CreateObject(\"WScript.Shell\")\r\n"
+    "folder = fso.GetParentFolderName(WScript.ScriptFullName)\r\n"
+    "sh.Environment(\"Process\")(\"WINDOWS_USE_GUI_BACKGROUND\") = \"1\"\r\n"
+    "sh.Run \"\"\"\" & folder & \"\\start.bat\"\" --quiet\", 0, False\r\n"
+)
+
+
+def _powershell(script: str, timeout: int = 40):
+    """بيشغّل سكربت PowerShell قصير ويرجّع (الكود، المخرجات). ويندوز بس."""
+    if os.name != "nt":
+        return 1, "ويندوز بس"
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    try:
+        done = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-EncodedCommand", encoded],
+            capture_output=True, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as exc:                        # noqa: BLE001
+        return 1, "مش قادر أشغّل PowerShell: %s" % exc
+    return done.returncode, (_decode(done.stdout) + _decode(done.stderr)).strip()
+
+
+def _startup_link() -> Path:
+    return (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu"
+            / "Programs" / "Startup" / STARTUP_LINK_NAME)
+
+
+def _autostart_on() -> bool:
+    """هل الاختصار موجود فعلًا في مجلد Startup؟"""
+    try:
+        return _startup_link().exists()
+    except OSError:
+        return False
+
+
+def _autostart_apply(on: bool) -> str:
+    """بيحط أو بيشيل التشغيل مع ويندوز. بيرجع رسالة قصيرة تتعرض في الصفحة."""
+    if os.name != "nt":
+        return "التشغيل مع ويندوز على ويندوز بس"
+    link = _startup_link()
+    try:
+        if not on:
+            if link.exists():
+                link.unlink()
+            log("autostart: removed")
+            return "اتشال — مش هيفتح مع ويندوز"
+        BACKGROUND_VBS.write_text(BACKGROUND_VBS_TEXT, encoding="ascii", errors="replace")
+        script = (
+            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut(%s); "
+            "$s.TargetPath = %s; "
+            "$s.Arguments = %s; "
+            "$s.WorkingDirectory = %s; "
+            "$s.IconLocation = %s; "
+            "$s.Description = 'windows-use-gui'; "
+            "$s.Save(); "
+            "Write-Output 'saved'"
+        ) % (
+            _ps_quote(str(link)),
+            _ps_quote(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                                   "System32", "wscript.exe")),
+            _ps_quote('"%s"' % BACKGROUND_VBS),
+            _ps_quote(str(BASE_DIR)),
+            _ps_quote(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                                   "System32", "shell32.dll") + ",13"),
+        )
+        code, out = _powershell(script)
+    except OSError as exc:
+        log("autostart failed: %s" % exc)
+        return "مش قادر أكتب ملف التشغيل: %s" % exc
+    if code != 0 or not link.exists():
+        log("autostart failed (%s): %s" % (code, out[:300]))
+        return "مش قادر أحط الاختصار في Startup"
+    log("autostart: shortcut saved")
+    return "تمام — هيفتح مع ويندوز"
+
+
+def _autostart_sync() -> None:
+    """بيظبط التشغيل مع ويندوز على حسب الإعداد. بيتنادى مرة عند التشغيل."""
+    if os.name != "nt":
+        return
+    wanted = bool(_conf_read().get("autostart"))
+    if wanted == _autostart_on():
+        return
+    _autostart_apply(wanted)
+
+
+# ------------------------------------------------------------------ اختصارات الكيبورد
+# F9 و Ctrl+Shift+L متسجلين على ويندوز كله، فبيشتغلوا وانت في أي برنامج — حتى لو
+# المتصفح مقفول. الضغطة بتفتح صفحة البرنامج. لو مفتاح محجوز لبرنامج تاني بنقولها
+# في الصفحة بسطر واحد بدل ما نفشل من غير ما حد يعرف.
+_hotkey = {"f9": False, "ctrl_l": False, "error": "", "last": 0.0}
+HOTKEY_GAP = 0.6
+
+
+def _hotkey_open_page() -> None:
+    try:
+        _open_browser("http://%s:%d/" % (HOST, _port["value"]))
+        log("hotkey: page opened")
+    except Exception as exc:                        # noqa: BLE001
+        log("hotkey open failed: %s" % exc)
+
+
+def _hotkey_release(user32) -> None:
+    for hotkey_id in (3, 4):
+        try:
+            user32.UnregisterHotKey(None, hotkey_id)
+        except Exception:                           # noqa: BLE001
+            pass
+
+
+def _hotkey_register(user32) -> None:
+    """بيسجّل المفتاحين وبيحدّث الحالة اللي الصفحة بتقراها."""
+    MOD_NOREPEAT = 0x4000
+    f9 = bool(user32.RegisterHotKey(None, 3, MOD_NOREPEAT, 0x78))                  # VK_F9
+    ctrl_l = bool(user32.RegisterHotKey(None, 4, 0x0002 | 0x0004 | MOD_NOREPEAT, 0x4C))  # VK_L
+    problem = ""
+    if not f9 and not ctrl_l:
+        problem = "F9 وCtrl+Shift+L محجوزين لبرنامج تاني"
+    elif not f9:
+        problem = "F9 محجوز لبرنامج تاني (Ctrl+Shift+L شغال)"
+    elif not ctrl_l:
+        problem = "Ctrl+Shift+L محجوز لبرنامج تاني (F9 شغال)"
+    with _lock:
+        _hotkey["f9"] = f9
+        _hotkey["ctrl_l"] = ctrl_l
+        _hotkey["error"] = problem
+    log("hotkeys: F9 %s, Ctrl+Shift+L %s" % ("ok" if f9 else "taken",
+                                             "ok" if ctrl_l else "taken"))
+
+
+def _hotkey_loop() -> None:
+    """لوب صغير بيسحب رسائل الاختصارات، وبيتابع الإعداد كل ثانيتين."""
+    if os.name != "nt":
+        return
+    user32 = None
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        message = wintypes.MSG()
+        registered = False
+        ticks = 0
+        while not _restart.is_set():
+            if ticks <= 0:
+                ticks = 20
+                wanted = bool(_conf_read().get("hotkeys"))
+                if wanted and not registered:
+                    _hotkey_register(user32)
+                    registered = True
+                elif not wanted and registered:
+                    _hotkey_release(user32)
+                    registered = False
+                    with _lock:
+                        _hotkey["f9"] = False
+                        _hotkey["ctrl_l"] = False
+                        _hotkey["error"] = ""
+            ticks -= 1
+            # PeekMessage بدل GetMessage عشان اللوب يقدر يتابع الإعداد وهو شغال
+            while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                if message.message == 0x0312 and message.wParam in (3, 4):    # WM_HOTKEY
+                    now = time.time()
+                    if now - _hotkey["last"] >= HOTKEY_GAP:
+                        _hotkey["last"] = now
+                        threading.Thread(target=_hotkey_open_page, daemon=True).start()
+            time.sleep(0.1)
+    except Exception as exc:                        # noqa: BLE001
+        log("hotkey loop failed: %s" % exc)
+    finally:
+        if user32 is not None:
+            _hotkey_release(user32)
+        log("hotkeys released")
+
+
 # ------------------------------------------------------------------ الحالة
 def snapshot() -> dict:
     conf = _conf_read()
@@ -1088,6 +1322,13 @@ def snapshot() -> dict:
         "version": PIN_INDEX_SHA256[:8],
         "uptime": int(time.time() - state.get("started", time.time())),
         "host": os.name,
+        "background": _background(),
+        "autostart": _autostart_on(),
+        "hotkeys": bool(conf.get("hotkeys")),
+        "hotkey_f9": bool(_hotkey.get("f9")),
+        "hotkey_ctrl_l": bool(_hotkey.get("ctrl_l")),
+        "hotkey_error": _hotkey.get("error") or "",
+        "folder": str(BASE_DIR),
     }
 
 
@@ -1128,6 +1369,21 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, b"not found", "text/plain; charset=utf-8")
 
+    def _local_ok(self) -> bool:
+        """بيمنع أي موقع تاني في المتصفح من إنه يكلّم البرنامج.
+
+        الطلبات بتيجي من صفحتنا بس: هيدر X-WUG اللي أي موقع تاني مش يقدر يحطه
+        من غير preflight، والعنوان لازم يكون البرنامج نفسه.
+        """
+        if self.headers.get("X-WUG") != "1":
+            return False
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if not origin:
+            return True                      # curl من الجهاز نفسه
+        port = self.server.server_address[1]
+        return origin in ("http://%s:%d" % (HOST, port),
+                          "http://localhost:%d" % port)
+
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         try:
@@ -1139,6 +1395,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8") or "{}")
         except Exception:
             payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        if not self._local_ok():
+            self._json(403, {"error": "الطلب مش من صفحة البرنامج"})
+            return
         if path == "/api/token":
             token = str(payload.get("token") or "").strip()
             if not token:
@@ -1158,15 +1419,29 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             if "keep_awake" in payload:
                 conf["keep_awake"] = bool(payload["keep_awake"])
+            if "hotkeys" in payload:
+                conf["hotkeys"] = bool(payload["hotkeys"])
+            if "autostart" in payload:
+                conf["autostart"] = bool(payload["autostart"])
             _conf_write(conf)
-            self._json(200, snapshot())
+            note = ""
+            if "autostart" in payload:
+                note = _autostart_apply(conf["autostart"])
+            self._json(200, dict(snapshot(), message=note))
         elif path == "/api/check":
             _poll_now.set()
             self._json(200, snapshot())
         elif path == "/api/stop":
             _cancel.set()
             self._json(200, snapshot())
+        elif path == "/api/update-check":
+            self._json(200, dict(snapshot(), message=_update_message(_update_check())))
         elif path == "/api/install":
+            with _lock:
+                busy = _state.get("status") == "running"
+            if busy:
+                self._json(200, {"message": "فيه أمر شغال دلوقتي — استنى يخلص وبعدها ثبّت"})
+                return
             self._json(200, {"message": _update_apply()})
         elif path == "/api/forget":
             try:
@@ -1296,6 +1571,11 @@ def main() -> int:
     threading.Thread(target=_poll_loop, daemon=True).start()
     threading.Thread(target=_awake_loop, daemon=True).start()
     threading.Thread(target=_update_loop, daemon=True).start()
+    threading.Thread(target=_hotkey_loop, daemon=True).start()
+    try:
+        _autostart_sync()
+    except Exception as exc:                        # noqa: BLE001
+        log("autostart sync failed: %s" % exc)
     threading.Thread(target=lambda: _update_check(), daemon=True).start()
     if not _background():
         threading.Timer(0.4, lambda: _open_browser(url)).start()

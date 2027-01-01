@@ -6,201 +6,273 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>أوامر الجهاز</title>
 <style>
+  /* الألوان والخطوط في مكان واحد، عشان أي تغيير يبقى من هنا بس */
   :root{
-    --bg:#04120a; --card:#07200f; --card2:#0a2a15; --line:#155c33;
-    --txt:#c8ffd9; --dim:#79c99a; --ok:#2ee66b; --bad:#ff5f56; --warn:#ffcc4d;
-    --acc:#18b358;
+    --bg:#0a0f0c; --card:#111a14; --card2:#16221a; --line:#24372b;
+    --txt:#e9f4ec; --dim:#93ab9d; --ok:#3ad180; --bad:#ff6f63; --warn:#ffc857;
+    --acc:#1fbf6b;
   }
   *{box-sizing:border-box}
   body{
-    margin:0; background-color:var(--bg); color:var(--txt);
-    background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%27170%27%20height%3D%27170%27%3E%3Cg%20font-family%3D%27Consolas%2Cmonospace%27%20font-size%3D%2713%27%20fill%3D%27%2322ff77%27%20fill-opacity%3D%270.10%27%3E%3Ctext%20x%3D%2710%27%20y%3D%2714%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%2729%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%2744%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%2759%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%2774%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%2789%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%27104%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%27119%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%27134%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%27149%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2710%27%20y%3D%27164%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%2714%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%2729%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%2744%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%2759%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%2774%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%2789%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%27104%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%27119%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%27134%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%27149%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2728%27%20y%3D%27164%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%2714%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%2729%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%2744%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%2759%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%2774%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%2789%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%27104%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%27119%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%27134%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%27149%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2746%27%20y%3D%27164%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%2714%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%2729%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%2744%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%2759%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%2774%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%2789%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%27104%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%27119%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%27134%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%27149%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2764%27%20y%3D%27164%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%2714%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%2729%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%2744%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%2759%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%2774%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%2789%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%27104%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%27119%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%27134%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%27149%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%2782%27%20y%3D%27164%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%2714%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%2729%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%2744%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%2759%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%2774%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%2789%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%27104%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%27119%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%27134%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%27149%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27100%27%20y%3D%27164%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%2714%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%2729%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%2744%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%2759%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%2774%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%2789%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%27104%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%27119%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%27134%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%27149%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27118%27%20y%3D%27164%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%2714%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%2729%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%2744%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%2759%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%2774%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%2789%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%27104%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%27119%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%27134%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%27149%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27136%27%20y%3D%27164%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%2714%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%2729%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%2744%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%2759%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%2774%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%2789%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%27104%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%27119%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%27134%27%3E0%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%27149%27%3E1%3C%2Ftext%3E%3Ctext%20x%3D%27154%27%20y%3D%27164%27%3E1%3C%2Ftext%3E%3C%2Fg%3E%3C%2Fsvg%3E");
-    background-attachment:fixed;
-    background-repeat:repeat;
-    font-family:"Segoe UI","Tahoma",system-ui,sans-serif; font-size:17px; line-height:1.6;
-    padding:18px 16px 60px;
+    margin:0;background:var(--bg);color:var(--txt);
+    font-family:"Segoe UI","Tahoma",system-ui,sans-serif;font-size:17px;line-height:1.65;
+    padding:20px 16px 70px;
   }
-  .wrap{max-width:860px;margin:0 auto}
-  h1{font-size:22px;margin:0 0 4px}
+  .wrap{max-width:760px;margin:0 auto}
+
+  /* العنوان */
+  h1{font-size:24px;margin:0 0 2px;letter-spacing:.2px}
   .sub{color:var(--dim);font-size:14px;margin-bottom:18px}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+
+  /* الكروت */
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;
+        padding:16px 16px 18px;margin-bottom:14px}
+  .card h2{font-size:16px;margin:0 0 12px;color:var(--dim);font-weight:600}
+
+  /* صفوف وأزرار */
   .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-  .grow{flex:1;min-width:200px}
-  .pill{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;
-        font-weight:600;font-size:15px;border:1px solid var(--line);background:var(--card2)}
-  .dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
-  .dot.on{background:var(--ok);box-shadow:0 0 10px var(--ok)}
-  .dot.busy{background:var(--warn);box-shadow:0 0 10px var(--warn)}
-  .dot.bad{background:var(--bad);box-shadow:0 0 10px var(--bad)}
+  .grow{flex:1;min-width:190px}
+  .muted{color:var(--dim);font-size:14px}
   button{
     font:inherit;font-weight:700;border-radius:12px;border:1px solid var(--line);
-    background:var(--card2);color:var(--txt);padding:14px 18px;cursor:pointer;min-height:52px
+    background:var(--card2);color:var(--txt);padding:14px 18px;cursor:pointer;
+    min-height:52px;transition:background .15s
   }
-  button:hover{background:#0e3a1f}
-  button.primary{background:var(--acc);border-color:var(--acc);color:#02150a}
-  button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
-  button.ok{background:var(--ok);border-color:var(--ok);color:#04140a}
+  button:hover{background:#1d2f23}
+  button.primary{background:var(--acc);border-color:var(--acc);color:#04150c}
+  button.primary:hover{background:#25d47a}
+  button.ok{background:var(--ok);border-color:var(--ok);color:#04150c}
+  button.danger{background:transparent;border-color:#5a2a26;color:#ff9b93}
+  button.danger:hover{background:#24100e}
   button:disabled{opacity:.5;cursor:default}
-  input,textarea{
-    font:inherit;background:#03140a;color:var(--txt);border:1px solid var(--line);
+  .small{min-height:44px;padding:10px 14px;font-size:15px}
+
+  /* حالة الاتصال */
+  .pill{display:inline-flex;align-items:center;gap:9px;padding:8px 15px;border-radius:999px;
+        font-weight:700;font-size:15px;border:1px solid var(--line);background:var(--card2)}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+  .dot.on{background:var(--ok);box-shadow:0 0 9px var(--ok)}
+  .dot.busy{background:var(--warn);box-shadow:0 0 9px var(--warn)}
+  .dot.bad{background:var(--bad);box-shadow:0 0 9px var(--bad)}
+
+  /* جدول المعلومات */
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:7px 16px;font-size:15px;margin-top:14px}
+  .kv b{font-weight:600;color:var(--dim)}
+  .ltr{direction:ltr;text-align:left;font-family:ui-monospace,Consolas,monospace;font-size:14px}
+  /* اسم الريبو والمسار ما يتكسروش في نص الكلمة على الموبايل */
+  #repoLine,#folderLine{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* شريط التقدّم */
+  .steps{display:flex;gap:6px;margin-top:12px}
+  .steps i{height:8px;flex:1;border-radius:4px;background:#1b2b20}
+  .steps i.done{background:var(--ok)}
+  .steps i.now{background:var(--warn)}
+
+  /* رسائل */
+  .banner{border-radius:14px;padding:12px 15px;margin-bottom:14px;font-weight:600;font-size:15px}
+  .banner.warn{background:#241d05;border:1px solid #5f4f10;color:#ffdf8a}
+  .banner.bad{background:#240b09;border:1px solid #6b201a;color:#ffb4b0}
+  .banner.ok{background:#07200f;border:1px solid #1c6b3d;color:#a4f4c4}
+  .note{font-size:14px;color:var(--dim);margin-top:10px}
+  .note.ok{color:var(--ok)}
+
+  /* حقول الإعدادات */
+  label{font-size:14px;color:var(--dim);display:block;margin-bottom:6px}
+  input{
+    font:inherit;background:#0c1710;color:var(--txt);border:1px solid var(--line);
     border-radius:12px;padding:13px 14px;width:100%
   }
-  textarea{min-height:86px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:14px;direction:ltr;text-align:left}
-  label{font-size:14px;color:var(--dim);display:block;margin-bottom:6px}
-  h2{font-size:17px;margin:0 0 12px}
-  .muted{color:var(--dim);font-size:14px}
-  .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:15px}
-  .kv b{font-weight:600;color:var(--dim)}
-  pre{
-    background:#03100a;border:1px solid var(--line);border-radius:10px;padding:10px;
-    overflow:auto;max-height:260px;font-size:13px;direction:ltr;text-align:left;white-space:pre-wrap;
-    margin:8px 0 0
-  }
-  .item{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:var(--card2)}
-  .item summary{cursor:pointer;font-weight:600;list-style:none}
-  .item summary::-webkit-details-marker{display:none}
-  .tag{font-size:13px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+  .switch{display:flex;gap:10px;align-items:center;justify-content:space-between;
+          border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--card2)}
+  .switch span{font-size:15px}
+  .tag{font-size:13px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
   .tag.ok{color:var(--ok);border-color:#1c6b3d}
   .tag.bad{color:var(--bad);border-color:#6b2420}
   .hide{display:none}
-  .banner{border-radius:12px;padding:12px 14px;margin-bottom:14px;font-weight:600}
-  .banner.warn{background:#241d05;border:1px solid #6b5a10;color:#ffe08a}
-  .banner.bad{background:#240b09;border:1px solid #6b201a;color:#ffb4b0}
-  .banner.ok{background:#06200f;border:1px solid #1c6b3d;color:#9df3c0}
-  .steps{display:flex;gap:6px;margin-top:10px}
-  .steps i{height:8px;flex:1;border-radius:4px;background:#123a22}
-  .steps i.done{background:var(--ok)}
-  .steps i.now{background:var(--warn)}
-  a{color:#5fe08a}
+  code{background:#0c1710;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:14px}
 </style>
 </head>
 <body>
 <div class="wrap">
 
   <h1>أوامر الجهاز</h1>
-  <div class="sub">مفيش صوت ومفيش مايك. البرنامج بياخد الأوامر من جيتهاب وينفّذها ويرجّع النتيجة.</div>
+  <div class="sub">بياخد الأوامر من جيتهاب، ينفّذها على الجهاز، ويرجّع النتيجة هناك.</div>
 
   <div id="banner"></div>
 
+  <!-- الحالة: أهم حاجة فوق -->
   <div class="card">
     <div class="row">
       <span class="pill"><span id="dot" class="dot"></span><span id="statusText">بيفحص…</span></span>
       <span class="grow muted" id="repoLine"></span>
-      <button id="checkBtn">افحص دلوقتي</button>
+      <span class="tag" id="versionTag">—</span>
     </div>
-    <div class="kv" style="margin-top:12px">
+    <div class="kv">
       <b>آخر فحص</b><span id="lastCheck">—</span>
       <b>آخر أمر خلص</b><span id="lastOk">—</span>
       <b>المدة بين الفحوصات</b><span id="intervalLine">—</span>
     </div>
-  </div>
-
-  <div id="tokenCard" class="card hide">
-    <h2>رمز الاتصال</h2>
-    <p class="muted">الصق الرمز اللي بعتّهولك مرة واحدة. بيتحفظ على الجهاز في ملف <code>.bridge_token</code> ومش بيتبعت لحد.</p>
-    <textarea id="tokenInput" placeholder="github_pat_..."></textarea>
-    <div class="row" style="margin-top:10px">
-      <button class="primary" id="saveToken">حفظ الرمز</button>
+    <div class="row" style="margin-top:14px">
+      <button class="primary small" id="checkBtn">افحص دلوقتي</button>
+      <button class="small" id="updateCheckBtn">دور على تحديث</button>
     </div>
+    <div class="note" id="topNote"></div>
   </div>
 
+  <!-- الأمر اللي بيشتغل دلوقتي -->
   <div id="runCard" class="card hide">
     <h2>بيشتغل على أمر</h2>
     <div class="row"><b id="runTitle" class="grow">—</b><span class="tag" id="runCount">0/0</span></div>
     <div class="steps" id="runSteps"></div>
-    <div class="row" style="margin-top:14px">
-      <button class="danger" id="stopBtn">إيقاف</button>
+    <div class="row" style="margin-top:16px">
+      <button class="danger" id="stopBtn">إيقاف الأمر</button>
     </div>
   </div>
 
+  <!-- تحديث جاهز -->
   <div id="updateCard" class="card hide">
     <h2>نسخة جديدة جاهزة</h2>
-    <p class="muted">فيه تحديث للبرنامج على جيتهاب. التثبيت بيقفل البرنامج ويفتحه تاني لوحده.</p>
+    <p class="muted" style="margin:0 0 14px">
+      فيه تحديث للبرنامج على جيتهاب. التثبيت بيقفل البرنامج ويفتحه تاني لوحده،
+      والصفحة هترجع تحدّد نفسها.
+    </p>
     <button class="ok" id="installBtn">ثبّت النسخة الجديدة</button>
+    <div class="note" id="installNote"></div>
   </div>
 
+  <!-- الرمز: بيظهر بس لما يكون ناقص أو لما تدوس "غيّر الرمز" -->
+  <div id="tokenCard" class="card hide">
+    <h2>رمز الاتصال</h2>
+    <p class="muted" style="margin:0 0 10px">
+      الرمز بيتحفظ على الجهاز في ملف <code>.bridge_token</code> ومش بيتبعت لحد.
+    </p>
+    <input id="tokenInput" type="password" placeholder="github_pat_..." autocomplete="off">
+    <div class="row" style="margin-top:12px">
+      <button class="primary small" id="saveToken">حفظ الرمز</button>
+      <button class="small" id="hideToken">إلغاء</button>
+    </div>
+  </div>
+
+  <!-- الإعدادات -->
   <div class="card">
-    <h2>إعدادات</h2>
+    <h2>الإعدادات</h2>
+
     <div class="row">
       <div class="grow">
         <label>كل كام ثانية يفحص؟ (5 إلى 300)</label>
         <input id="intervalInput" type="number" min="5" max="300" step="5">
       </div>
-      <div class="grow">
-        <label>الجهاز يفضل صاحي عشان الأوامر تنفّذ</label>
-        <button id="awakeBtn">—</button>
+    </div>
+
+    <div class="row" style="margin-top:14px">
+      <div class="grow switch">
+        <span>الجهاز يفضل صاحي عشان الأوامر تنفّذ</span>
+        <button class="small" id="awakeBtn">—</button>
+      </div>
+      <div class="grow switch">
+        <span>يفتح مع ويندوز في الخلفية</span>
+        <button class="small" id="autostartBtn">—</button>
       </div>
     </div>
-    <div class="row" style="margin-top:12px">
-      <button id="saveConf">حفظ الإعدادات</button>
-      <button id="forgetBtn">امسح الرمز</button>
+
+    <div class="row" style="margin-top:14px">
+      <div class="grow switch">
+        <span>اختصارات الكيبورد (F9 و Ctrl+Shift+L)</span>
+        <button class="small" id="hotkeysBtn">—</button>
+      </div>
     </div>
+    <div class="note" id="hotkeyNote"></div>
+
+    <div class="row" style="margin-top:16px">
+      <button class="primary small" id="saveConf">حفظ الإعدادات</button>
+      <button class="small" id="changeTokenBtn">غيّر الرمز</button>
+    </div>
+    <div class="note" id="settingsNote"></div>
   </div>
 
+  <!-- تحت خالص: معلومات وقفل البرنامج لوحده -->
   <div class="card">
-    <div class="row">
-      <span class="grow muted">لو قفلت الصفحة دي، افتح <code>تشغيل.vbs</code> تاني وهترجع على نفس الشغل. اللوج في ملف <code>wug.log</code> جنب البرنامج.</span>
-      <button id="quitBtn">اقفل البرنامج</button>
+    <div class="kv" style="margin-top:0">
+      <b>الفولدر</b><span class="ltr" id="folderLine">—</span>
+      <b>اللوج</b><span class="ltr">wug.log</span>
+    </div>
+    <div class="note">لو قفلت الصفحة، دوس F9 أو افتح <code>تشغيل.vbs</code> تاني وهترجع.</div>
+    <div class="row" style="margin-top:14px">
+      <button class="danger" id="quitBtn">اقفل البرنامج</button>
     </div>
   </div>
 
 </div>
 
 <script>
-var state = null;
-var timer = null;
+// ------------------------------------------------------------------ الحالة
+var state = null;          // آخر حالة جاية من البرنامج
+var loadedVersion = null;  // نسخة الصفحة اللي اتفتحت بيها
+var tokenShown = false;    // هل كارت الرمز مفتوح بإيد المستخدم؟
 
 function el(id){ return document.getElementById(id); }
 
+// ------------------------------------------------------------------ أدوات صغيرة
 function fmt(ts){
   if(!ts) return "—";
   var d = new Date(ts * 1000);
-  var hh = String(d.getHours()).padStart(2,"0");
-  var mm = String(d.getMinutes()).padStart(2,"0");
-  var ss = String(d.getSeconds()).padStart(2,"0");
-  return hh + ":" + mm + ":" + ss;
+  return [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map(function(n){ return String(n).padStart(2, "0"); }).join(":");
 }
 
 function esc(text){
   return String(text == null ? "" : text)
-    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+// كل طلب للبرنامج لازم هيدر X-WUG، عشان أي موقع تاني في المتصفح ما يقدرش يبعته
 function post(path, body){
-  return fetch(path, {method:"POST", headers:{"Content-Type":"application/json"},
-                      body:JSON.stringify(body || {})})
+  return fetch(path, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-WUG": "1"},
+    body: JSON.stringify(body || {})
+  })
     .then(function(r){ return r.json(); })
     .catch(function(){ return null; });
 }
 
+// رسالة قصيرة تحت الزرار اللي اتداس
+function say(id, text, good){
+  var box = el(id);
+  box.textContent = text || "";
+  box.className = "note" + (good ? " ok" : "");
+}
+
+// ------------------------------------------------------------------ الرسم
 function render(){
   if(!state) return;
+
   var connected = !!state.token_set && !state.last_error;
-  var dot = el("dot");
-  dot.className = "dot" + (state.status === "running" ? " busy" : (connected ? " on" : " bad"));
+  el("dot").className = "dot" + (state.status === "running" ? " busy" : (connected ? " on" : " bad"));
   el("statusText").textContent = state.status === "running" ? "بيشتغل"
-      : (!state.token_set ? "محتاج الرمز" : (state.last_error ? "فيه مشكلة" : "متصل"));
+      : (!state.token_set ? "محتاج الرمز" : (state.last_error ? "فيه مشكلة" : "متصل ومستني"));
   el("repoLine").textContent = "الريبو: " + state.repo;
+  el("versionTag").textContent = "نسخة " + state.version;
   el("lastCheck").textContent = fmt(state.last_check);
   el("lastOk").textContent = fmt(state.last_ok);
   el("intervalLine").textContent = state.interval + " ثانية";
+  el("folderLine").textContent = state.folder || "—";
 
-  var banner = el("banner");
+  // شريط التنبيه
   if(!state.token_set){
-    banner.innerHTML = '<div class="banner warn">لسه مفيش رمز اتصال. حطّه تحت عشان البرنامج يبدأ ياخد أوامر.</div>';
+    el("banner").innerHTML = '<div class="banner warn">لسه مفيش رمز اتصال. حطّه تحت عشان البرنامج يبدأ ياخد أوامر.</div>';
   } else if(state.last_error){
-    banner.innerHTML = '<div class="banner bad">' + esc(state.last_error) + '</div>';
+    el("banner").innerHTML = '<div class="banner bad">' + esc(state.last_error) + '</div>';
   } else if(state.status === "idle" && state.last_check){
-    banner.innerHTML = '<div class="banner ok">شغال ومستني أوامر.</div>';
+    el("banner").innerHTML = '<div class="banner ok">شغال ومستني أوامر' +
+        (state.background ? " — شغال في الخلفية، والصفحة بتتفتح بـ F9" : "") + '.</div>';
   } else {
-    banner.innerHTML = "";
+    el("banner").innerHTML = "";
   }
 
-  el("tokenCard").className = state.token_set ? "card hide" : "card";
-
-  var runCard = el("runCard");
+  // كارت الأمر اللي بيشتغل
   if(state.current){
-    runCard.className = "card";
+    el("runCard").className = "card";
     el("runTitle").textContent = state.current.title || ("أمر رقم " + state.current.id);
     el("runCount").textContent = state.current.step + "/" + state.current.steps;
     var steps = el("runSteps");
@@ -212,27 +284,48 @@ function render(){
       steps.appendChild(bar);
     }
   } else {
-    runCard.className = "card hide";
+    el("runCard").className = "card hide";
   }
 
+  // كارت التحديث
   el("updateCard").className = state.update ? "card" : "card hide";
 
+  // كارت الرمز: بيظهر لو ناقص، أو لو المستخدم داس "غيّر الرمز"
+  el("tokenCard").className = (state.token_set && !tokenShown) ? "card hide" : "card";
+
+  // الإعدادات
   if(document.activeElement !== el("intervalInput")){
     el("intervalInput").value = state.interval;
   }
-  el("awakeBtn").textContent = state.keep_awake ? "مفعّل — دوس للإيقاف" : "متوقف — دوس للتفعيل";
-  el("awakeBtn").className = state.keep_awake ? "ok" : "";
+  el("awakeBtn").textContent = state.keep_awake ? "مفعّل" : "متوقف";
+  el("awakeBtn").className = "small " + (state.keep_awake ? "ok" : "");
+  el("autostartBtn").textContent = state.autostart ? "مفعّل" : "متوقف";
+  el("autostartBtn").className = "small " + (state.autostart ? "ok" : "");
+  el("hotkeysBtn").textContent = state.hotkeys ? "مفعّل" : "متوقف";
+  el("hotkeysBtn").className = "small " + (state.hotkeys ? "ok" : "");
 
-  // آخر الأوامر اتشالت من الصفحة عشان تبقى قصيرة
+  // سطر حالة الاختصارات
+  var hot = el("hotkeyNote");
+  if(!state.hotkeys){
+    hot.textContent = "الاختصارات متوقفة — تقدر تشغّلها من الزرار اللي فوق.";
+  } else if(state.host !== "nt"){
+    hot.textContent = "";
+  } else if(state.hotkey_error){
+    hot.textContent = state.hotkey_error + ".";
+  } else {
+    var parts = [];
+    parts.push("F9 " + (state.hotkey_f9 ? "شغال" : "متسجلش"));
+    parts.push("Ctrl+Shift+L " + (state.hotkey_ctrl_l ? "شغال" : "متسجلش"));
+    hot.textContent = parts.join(" · ");
+  }
 }
 
-var loadedVersion = null;
-
+// ------------------------------------------------------------------ التحديث الدوري
 function refresh(){
-  fetch("/api/state", {cache:"no-store"})
+  fetch("/api/state", {cache: "no-store"})
     .then(function(r){ return r.json(); })
     .then(function(data){
-      // لو البرنامج اتحدّث، الصفحة بتعيد تحميل نفسها لوحدها — بس مش وهي بتشتغل
+      // لو البرنامج اتحدّث، الصفحة تعيد تحميل نفسها لوحدها — بس مش وسط أمر
       if(loadedVersion === null){ loadedVersion = data.version; }
       else if(data.version !== loadedVersion && data.status !== "running"){
         location.reload();
@@ -247,62 +340,114 @@ function refresh(){
     });
 }
 
-el("saveToken").onclick = function(){
-  var value = el("tokenInput").value.trim();
-  if(!value) return;
-  el("saveToken").disabled = true;
-  post("/api/token", {token:value}).then(function(data){
-    el("saveToken").disabled = false;
+// ------------------------------------------------------------------ الأزرار
+el("checkBtn").onclick = function(){
+  post("/api/check", {}).then(function(){ setTimeout(refresh, 600); });
+};
+
+el("updateCheckBtn").onclick = function(){
+  var button = el("updateCheckBtn");
+  button.disabled = true;
+  button.textContent = "بيدوّر…";
+  say("topNote", "");
+  post("/api/update-check", {}).then(function(data){
+    button.disabled = false;
+    button.textContent = "دور على تحديث";
     if(data && data.status){ state = data; render(); }
-    setTimeout(refresh, 800);
+    say("topNote", (data && data.message) || "مش قادر أفحص دلوقتي",
+        !!(data && data.message && data.message.indexOf("آخر نسخة") >= 0));
   });
 };
 
-el("checkBtn").onclick = function(){
-  post("/api/check", {}).then(function(){ setTimeout(refresh, 700); });
+el("installBtn").onclick = function(){
+  var button = el("installBtn");
+  button.disabled = true;
+  button.textContent = "بثبّت…";
+  say("installNote", "");
+  post("/api/install", {}).then(function(data){
+    var message = (data && data.message) || "مفيش رد من البرنامج";
+    say("installNote", message, message.indexOf("تمام") === 0);
+    if(message.indexOf("تمام") !== 0){
+      button.disabled = false;
+      button.textContent = "ثبّت النسخة الجديدة";
+      return;
+    }
+    // التثبيت بيقفل البرنامج ويفتحه تاني: بنستنى شوية وبعدها نسأل تاني
+    setTimeout(refresh, 4000);
+  });
 };
 
 el("stopBtn").onclick = function(){
   post("/api/stop", {}).then(function(){ setTimeout(refresh, 500); });
 };
 
-el("installBtn").onclick = function(){
-  el("installBtn").disabled = true;
-  el("installBtn").textContent = "بثبّت…";
-  post("/api/install", {}).then(function(data){
-    setTimeout(function(){
-      el("installBtn").disabled = false;
-      el("installBtn").textContent = "ثبّت النسخة الجديدة";
-      alert((data && data.message) || "خلص");
-    }, 2500);
+el("saveToken").onclick = function(){
+  var value = el("tokenInput").value.trim();
+  if(!value){ say("settingsNote", "الرمز فاضي"); return; }
+  el("saveToken").disabled = true;
+  post("/api/token", {token: value}).then(function(data){
+    el("saveToken").disabled = false;
+    el("tokenInput").value = "";
+    tokenShown = false;
+    if(data && data.status){ state = data; render(); }
+    say("settingsNote", "الرمز اتحفظ", true);
+    setTimeout(refresh, 800);
   });
+};
+
+el("hideToken").onclick = function(){
+  tokenShown = false;
+  el("tokenInput").value = "";
+  render();
+};
+
+el("changeTokenBtn").onclick = function(){
+  tokenShown = true;
+  render();
+  el("tokenInput").focus();
 };
 
 el("saveConf").onclick = function(){
   var value = parseInt(el("intervalInput").value, 10) || 15;
-  post("/api/config", {interval:value}).then(function(){ setTimeout(refresh, 400); });
-};
-
-el("awakeBtn").onclick = function(){
-  post("/api/config", {keep_awake: !(state && state.keep_awake)}).then(function(){
+  post("/api/config", {interval: value}).then(function(data){
+    if(data && data.status){ state = data; render(); }
+    say("settingsNote", "الإعدادات اتحفظت", true);
     setTimeout(refresh, 400);
   });
 };
 
+el("awakeBtn").onclick = function(){
+  post("/api/config", {keep_awake: !(state && state.keep_awake)}).then(function(data){
+    if(data && data.status){ state = data; render(); }
+    setTimeout(refresh, 400);
+  });
+};
+
+el("autostartBtn").onclick = function(){
+  post("/api/config", {autostart: !(state && state.autostart)}).then(function(data){
+    if(data && data.status){ state = data; render(); }
+    say("settingsNote", (data && data.message) || "", true);
+    setTimeout(refresh, 400);
+  });
+};
+
+el("hotkeysBtn").onclick = function(){
+  post("/api/config", {hotkeys: !(state && state.hotkeys)}).then(function(data){
+    if(data && data.status){ state = data; render(); }
+    setTimeout(refresh, 600);
+  });
+};
+
 el("quitBtn").onclick = function(){
-  if(!confirm("هيقفل البرنامج خالص. هتقدر تفتحه تاني من تشغيل.vbs. متأكد؟")) return;
+  if(!confirm("هيقفل البرنامج خالص. هتقدر تفتحه تاني من تشغيل.vbs أو بـF9 بعد ما يشتغل. متأكد؟")) return;
   post("/api/quit", {}).then(function(){
     document.body.innerHTML = '<div style="padding:40px;text-align:center;font-size:20px">اتقفل. تقدر تقفل التاب ده.</div>';
   });
 };
 
-el("forgetBtn").onclick = function(){
-  if(!confirm("هيتشال الرمز من الجهاز والبرنامج هيقف عن الفحص. متأكد؟")) return;
-  post("/api/forget", {}).then(function(){ setTimeout(refresh, 400); });
-};
-
+// ------------------------------------------------------------------ البداية
 refresh();
-timer = setInterval(refresh, 2000);
+setInterval(refresh, 2000);
 </script>
 </body>
 </html>
