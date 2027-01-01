@@ -1032,8 +1032,60 @@ def _update_apply() -> str:
     log("updated to %s" % hashes["app.py"][:8])
     with _lock:
         _state["update"] = None
+    # حماية: عملية صغيرة بتتأكد إن النسخة الجديدة قامت، وإلا ترجّع القديمة
+    try:
+        flags = DETACH_FLAGS | getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        subprocess.Popen([sys.executable, str(APP_FILE), "--guard", str(_port["value"])],
+                         cwd=str(BASE_DIR), creationflags=flags, close_fds=True)
+    except Exception as exc:                        # noqa: BLE001
+        log("guard start failed: %s" % exc)
     threading.Thread(target=_restart_soon, daemon=True).start()
     return "تمام — البرنامج بيعيد نفسه بالنسخة الجديدة"
+
+
+GUARD_DOWN_WAIT = 30      # ثانية: استنى النسخة القديمة تقفل
+GUARD_UP_WAIT = 45        # ثانية: استنى النسخة الجديدة ترد
+
+
+def _revert_if_dead(port: int) -> int:
+    """شبكة أمان بعد التحديث: لو النسخة الجديدة ما قامتش، نرجّع النسخة القديمة.
+
+    بتشتغل كعملية لوحدها بعد التثبيت (app.py --guard PORT). بتستنى النسخة
+    القديمة تقفل، وبعدها بتستنى الجديدة ترد على نفس البورت. لو مردّتش في 45
+    ثانية، بترجّع الملفات من .bak وتشغّل النسخة القديمة تاني.
+    """
+    deadline = time.time() + GUARD_DOWN_WAIT
+    while time.time() < deadline and _already_running(port):
+        time.sleep(0.5)
+    deadline = time.time() + GUARD_UP_WAIT
+    while time.time() < deadline:
+        if _already_running(port):
+            log("guard: النسخة الجديدة قامت")
+            return 0
+        time.sleep(1)
+    log("guard: النسخة الجديدة ماردّتش — برجّع النسخة القديمة")
+    for name in UPDATE_FILES:
+        backup = BASE_DIR / (name + ".bak")
+        if not backup.exists():
+            continue
+        try:
+            (BASE_DIR / name).write_bytes(backup.read_bytes())
+        except OSError as exc:
+            log("guard: مش قادر أرجّع %s: %s" % (name, exc))
+    try:
+        TRUST_FILE.unlink()
+    except OSError:
+        pass
+    env = dict(os.environ)
+    env.pop("WINDOWS_USE_GUI_RESTART", None)
+    env.pop("WINDOWS_USE_GUI_PORT", None)
+    flags = DETACH_FLAGS | getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        subprocess.Popen([sys.executable, str(APP_FILE)], cwd=str(BASE_DIR), env=env,
+                         creationflags=flags, close_fds=True)
+    except Exception as exc:                        # noqa: BLE001
+        log("guard: مش قادر أشغّل النسخة القديمة: %s" % exc)
+    return 1
 
 
 def _quit_soon() -> None:
@@ -1585,6 +1637,14 @@ def _open_browser(url: str) -> None:
 
 
 def main() -> int:
+    if "--guard" in sys.argv:
+        # وضع الحماية بعد التحديث: مش برنامج كامل، بس بيستنى ويتأكد
+        index = sys.argv.index("--guard")
+        try:
+            guard_port = int(sys.argv[index + 1])
+        except (IndexError, ValueError):
+            guard_port = PORT
+        return _revert_if_dead(guard_port)
     log("app: start (%s)" % sys.version.split()[0])
     if not INDEX_FILE.exists():
         print("index.html is missing next to app.py")
