@@ -46,7 +46,8 @@ SHOTS_DIR = BASE_DIR / "screenshots"
 # بصمات التحديث: الملفين دول بس اللي بيتنزّلوا من الريبو العام.
 APP_MARKER = "# windows-use-gui-marker v1"
 INDEX_MARKER = "<!-- windows-use-gui-marker v1 -->"
-RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/main/"
+RAW_BASE = "https://raw.githubusercontent.com/Abdullah-xK9mz/windows-use-gui/"
+API_BASE = "https://api.github.com/repos/Abdullah-xK9mz/windows-use-gui"
 UPDATE_FILES = ("app.py", "index.html")
 PIN_PATTERN = re.compile(r"^PIN_INDEX_SHA256\s*=\s*\"([0-9a-f]{64})\"", re.M)
 PIN_INDEX_SHA256 = "16f8da8b3b127a7ecf2eebbebe13ba1f03d6e4cdcb279c2b0fa217d54f196f87"
@@ -945,13 +946,22 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data or b"").hexdigest()
 
 
-def _fetch_remote(name: str) -> bytes:
-    # ?t= بيمنع كاش السيرفر من إنه يرجّع نسخة قديمة بعد ما نرفع تحديث
-    url = RAW_BASE + name + "?t=%d" % int(time.time())
+def _fetch_remote(name: str, ref: str = "main") -> bytes:
+    """بينزّل ملف من الريبو. ref = الفرع أو رقم الكوميت."""
+    url = RAW_BASE + ref + "/" + name
     request = urllib.request.Request(url, headers={"User-Agent": "windows-use-gui",
                                                    "Cache-Control": "no-cache"})
     with urllib.request.urlopen(request, timeout=25) as response:
         return response.read()
+
+
+def _head_sha() -> str:
+    """آخر كوميت على main — بيتخطى كاش السيرفر اللي بيخلي الفحص يشوف نسخة قديمة."""
+    request = urllib.request.Request(API_BASE + "/commits/main",
+                                     headers={"User-Agent": "windows-use-gui",
+                                              "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(request, timeout=25) as response:
+        return str(json.loads(response.read().decode("utf-8")).get("sha") or "")
 
 
 def _trust_read() -> dict:
@@ -962,16 +972,8 @@ def _trust_read() -> dict:
     return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
 
-def _update_check() -> str:
-    """بيشوف لو فيه نسخة جديدة. بيرجع same / pending / error:<السبب>."""
-    remote = {}
-    try:
-        for name in UPDATE_FILES:
-            remote[name] = _fetch_remote(name)
-    except urllib.error.HTTPError as exc:
-        return "error: السيرفر رد %s" % exc.code
-    except Exception:
-        return "error: مفيش اتصال بالإنترنت"
+def _verify_remote(remote: dict) -> str:
+    """يتأكد إن الملفين نزلوا سليمين ومن نفس النسخة. بيرجع "" لو تمام."""
     try:
         source = remote["app.py"].decode("utf-8-sig")
         compile(source, "app.py", "exec")
@@ -984,11 +986,42 @@ def _update_check() -> str:
         return "error: الملفين مش من نفس النسخة"
     if INDEX_MARKER not in (remote.get("index.html") or b"").decode("utf-8-sig", "replace"):
         return "error: ملف الصفحة مش سليم"
-    found = APP_VERSION_PATTERN.search(source)
-    if not found:
+    if not APP_VERSION_PATTERN.search(source):
         return "error: الملف اللي نزل مش فيه رقم نسخة"
-    remote_version = found.group(1)
+    return ""
+
+
+def _fetch_set(ref: str) -> dict:
+    remote = {}
+    for name in UPDATE_FILES:
+        remote[name] = _fetch_remote(name, ref)
+    return remote
+
+
+def _update_check() -> str:
+    """بيشوف لو فيه نسخة جديدة. بيرجع same / pending / error:<السبب>."""
+    try:
+        remote = _fetch_set("main")
+    except urllib.error.HTTPError as exc:
+        return "error: السيرفر رد %s" % exc.code
+    except Exception:
+        return "error: مفيش اتصال بالإنترنت"
+    ref = "main"
+    problem = _verify_remote(remote)
+    if problem:
+        # يمكن الفرع اتقدّم والكاش لسه قديم: نقرا من آخر كوميت بالظبط
+        try:
+            head = _head_sha()
+            if head:
+                fresh = _fetch_set(head)
+                if not _verify_remote(fresh):
+                    remote, ref, problem = fresh, head, ""
+        except Exception:
+            pass
+    if problem:
+        return problem
     hashes = {name: _sha256(data) for name, data in remote.items()}
+    version = APP_VERSION_PATTERN.search(remote["app.py"].decode("utf-8-sig")).group(1)
     trust = _trust_read()
     if not trust:
         trust = {}
@@ -1002,13 +1035,29 @@ def _update_check() -> str:
         except OSError:
             pass
     same_files = all(trust.get(name) == hashes.get(name) for name in UPDATE_FILES)
-    if same_files and remote_version == APP_VERSION:
+    if same_files and version == APP_VERSION:
+        # قبل ما نقول "آخر نسخة": نتأكد إن اللي على main مش أحدث من اللي شفناه
+        try:
+            head = _head_sha()
+            if head:
+                fresh = _fetch_set(head)
+                if not _verify_remote(fresh):
+                    fresh_hashes = {name: _sha256(data) for name, data in fresh.items()}
+                    fresh_version = APP_VERSION_PATTERN.search(
+                        fresh["app.py"].decode("utf-8-sig")).group(1)
+                    if not (fresh_version == APP_VERSION and all(
+                            trust.get(name) == fresh_hashes.get(name) for name in UPDATE_FILES)):
+                        remote, hashes, version, ref = fresh, fresh_hashes, fresh_version, head
+                        same_files = False
+        except Exception:
+            pass
+    if same_files and version == APP_VERSION:
         with _lock:
             _state["update"] = None
         return "same"
     with _lock:
-        _state["update"] = {"pending": hashes, "short": "v" + remote_version,
-                            "version": remote_version}
+        _state["update"] = {"pending": hashes, "short": "v" + version,
+                            "version": version, "ref": ref}
     return "pending"
 
 
@@ -1017,6 +1066,8 @@ def _update_message(result: str) -> str:
     if result == "pending":
         with _lock:
             new = ((_state.get("update") or {}).get("short") or "")
+        if not new or new == VERSION_LABEL:
+            return "فيه نسخة جديدة جاهزة" + ((" (%s)" % new) if new else "")
         return "فيه نسخة جديدة جاهزة (%s → %s)" % (VERSION_LABEL, new)
     if result == "same":
         return "إنت على آخر نسخة (%s · اتفحص %s)" % (VERSION_LABEL, time.strftime("%H:%M"))
@@ -1029,10 +1080,12 @@ def _update_apply() -> str:
         pending = (_state.get("update") or {}).get("pending") or {}
     if not pending:
         return "مفيش نسخة جديدة جاهزة"
+    with _lock:
+        ref = ((_state.get("update") or {}).get("ref") or "main")
     remote = {}
     try:
         for name in UPDATE_FILES:
-            remote[name] = _fetch_remote(name)
+            remote[name] = _fetch_remote(name, ref)
     except Exception:
         return "مش قادر أنزّل النسخة"
     hashes = {name: _sha256(data) for name, data in remote.items()}
