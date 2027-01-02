@@ -51,6 +51,16 @@ UPDATE_FILES = ("app.py", "index.html")
 PIN_PATTERN = re.compile(r"^PIN_INDEX_SHA256\s*=\s*\"([0-9a-f]{64})\"", re.M)
 PIN_INDEX_SHA256 = "16f8da8b3b127a7ecf2eebbebe13ba1f03d6e4cdcb279c2b0fa217d54f196f87"
 
+# رقم النسخة اللي بيتعرض للمستخدم. كل تحديث لازم يزوّد الرقم ده (1.0.5 → 1.0.6).
+APP_VERSION = "1.0.5"
+VERSION_LABEL = "v" + APP_VERSION
+APP_VERSION_PATTERN = re.compile(r'^APP_VERSION\s*=\s*"([0-9][0-9.]*)"', re.M)
+# بصمة الملف نفسه — للفحص الداخلي بس، مش بتتعرض
+try:
+    SELF_SHA256 = hashlib.sha256(APP_FILE.read_bytes()).hexdigest()
+except OSError:
+    SELF_SHA256 = PIN_INDEX_SHA256
+
 # قناة الأوامر: ريبو خاص، والبرنامج بيقرا ويكتب فيه بالرمز المحفوظ محليًا.
 OWNER = "Abdullah-xK9mz"
 REPO = "pc-bridge"
@@ -936,7 +946,10 @@ def _sha256(data: bytes) -> str:
 
 
 def _fetch_remote(name: str) -> bytes:
-    request = urllib.request.Request(RAW_BASE + name, headers={"User-Agent": "windows-use-gui"})
+    # ?t= بيمنع كاش السيرفر من إنه يرجّع نسخة قديمة بعد ما نرفع تحديث
+    url = RAW_BASE + name + "?t=%d" % int(time.time())
+    request = urllib.request.Request(url, headers={"User-Agent": "windows-use-gui",
+                                                   "Cache-Control": "no-cache"})
     with urllib.request.urlopen(request, timeout=25) as response:
         return response.read()
 
@@ -971,6 +984,10 @@ def _update_check() -> str:
         return "error: الملفين مش من نفس النسخة"
     if INDEX_MARKER not in (remote.get("index.html") or b"").decode("utf-8-sig", "replace"):
         return "error: ملف الصفحة مش سليم"
+    found = APP_VERSION_PATTERN.search(source)
+    if not found:
+        return "error: الملف اللي نزل مش فيه رقم نسخة"
+    remote_version = found.group(1)
     hashes = {name: _sha256(data) for name, data in remote.items()}
     trust = _trust_read()
     if not trust:
@@ -984,21 +1001,25 @@ def _update_check() -> str:
             TRUST_FILE.write_text(json.dumps(trust), encoding="utf-8")
         except OSError:
             pass
-    if all(trust.get(name) == hashes.get(name) for name in UPDATE_FILES):
+    same_files = all(trust.get(name) == hashes.get(name) for name in UPDATE_FILES)
+    if same_files and remote_version == APP_VERSION:
         with _lock:
             _state["update"] = None
         return "same"
     with _lock:
-        _state["update"] = {"pending": hashes, "short": hashes["app.py"][:8]}
+        _state["update"] = {"pending": hashes, "short": "v" + remote_version,
+                            "version": remote_version}
     return "pending"
 
 
 def _update_message(result: str) -> str:
     """رسالة قصيرة للصفحة عن نتيجة فحص التحديث."""
     if result == "pending":
-        return "فيه نسخة جديدة جاهزة"
+        with _lock:
+            new = ((_state.get("update") or {}).get("short") or "")
+        return "فيه نسخة جديدة جاهزة (%s → %s)" % (VERSION_LABEL, new)
     if result == "same":
-        return "إنت على آخر نسخة"
+        return "إنت على آخر نسخة (%s · اتفحص %s)" % (VERSION_LABEL, time.strftime("%H:%M"))
     detail = result.split(":", 1)[-1].strip()
     return "مش قادر أفحص دلوقتي: " + detail if detail else "مش قادر أفحص دلوقتي"
 
@@ -1406,7 +1427,9 @@ def snapshot() -> dict:
         "keep_awake": bool(conf.get("keep_awake")),
         "awake": state.get("awake"),
         "history": history,
-        "version": PIN_INDEX_SHA256[:8],
+        "version": VERSION_LABEL,
+        "build": SELF_SHA256[:8],
+        "index_version": PIN_INDEX_SHA256[:8],
         "uptime": int(time.time() - state.get("started", time.time())),
         "host": os.name,
         "background": _background(),
